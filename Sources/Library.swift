@@ -3,7 +3,7 @@
 
 import Foundation
 
-struct Track {
+struct Track: Codable {
     var url: URL            // local file or http://127.0.0.1 proxy URL
     var title: String
     var artist: String
@@ -78,7 +78,11 @@ final class Library {
         scanSeq += 1
         let seq = scanSeq
         print("scan start, dirs: \(dirs)")
-        tracks = []
+        // instant start: show last session's library while the real scan runs
+        if tracks.isEmpty, let snap = loadSnapshot() {
+            tracks = snap
+            print("library snapshot: \(snap.count) tracks")
+        }
         onUpdated?()
         Task {
             var result: [Track] = []
@@ -88,15 +92,43 @@ final class Library {
                 } else {
                     result.append(contentsOf: await scanLocal(dir))
                 }
-                if seq == scanSeq { tracks = result; onUpdated?() }
             }
             guard seq == scanSeq else { return }
+            // a failed scan (ssh down) must not wipe the snapshot we're showing
+            if result.isEmpty && !tracks.isEmpty { print("scan empty, keeping snapshot"); return }
             tracks = result.sorted {
                 let c = $0.folder.localizedCaseInsensitiveCompare($1.folder)
                 if c != .orderedSame { return c == .orderedAscending }
                 return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
             onUpdated?()
+            saveSnapshot()
+        }
+    }
+
+    // MARK: library snapshot (instant startup)
+
+    private struct Snapshot: Codable { var dirs: [String]; var tracks: [Track] }
+
+    private var snapshotURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FooBarSwift/library.json")
+    }
+
+    private func loadSnapshot() -> [Track]? {
+        guard let data = try? Data(contentsOf: snapshotURL),
+              let snap = try? JSONDecoder().decode(Snapshot.self, from: data),
+              snap.dirs == dirs, !snap.tracks.isEmpty else { return nil }
+        // stats come from the Last.fm cache, not from a stale snapshot
+        return snap.tracks.map { var t = $0; t.playcount = nil; t.loved = nil; return t }
+    }
+
+    func saveSnapshot() {
+        let snap = Snapshot(dirs: dirs, tracks: tracks)
+        let url = snapshotURL
+        DispatchQueue.global(qos: .utility).async {
+            guard let data = try? JSONEncoder().encode(snap) else { return }
+            try? data.write(to: url, options: .atomic)
         }
     }
 
@@ -137,6 +169,7 @@ final class Library {
             }
             hydrateStatsFromCache()
             print("rescan folder done: \(path), \(fresh.count) fresh tracks")
+            saveSnapshot()
             onUpdated?()
         }
     }
@@ -342,7 +375,7 @@ def flac_tags(path):
             hb = fh.read(4)
             if len(hb) < 4: break
             btype = hb[0] & 0x7f; last = hb[0] & 0x80
-            sz = int.from_bytes(hb[1:4], "little")
+            sz = int.from_bytes(hb[1:4], "big")   # FLAC block length is big-endian
             block = fh.read(sz)
             if btype == 4:  # VORBIS_COMMENT
                 p = 0
@@ -366,23 +399,51 @@ def flac_tags(path):
             if last: break
         return out
 
+# Tag cache keyed by (mtime, size): reading headers of thousands of files on a
+# cold HDD takes ~20 s; a stat walk + cache hit takes well under a second.
 root = sys.argv[1]
-r = subprocess.run(["find", root, "-type", "f", "(",
-                    "-iname", "*.mp3", "-o", "-iname", "*.m4a", "-o", "-iname", "*.aac",
-                    "-o", "-iname", "*.flac", "-o", "-iname", "*.wav", ")", "-print0"],
-                   capture_output=True)
-for f in r.stdout.split(b"\x00"):
-    if not f: continue
-    fp = f.decode("utf-8", "surrogateescape")
-    t = None
-    try:
-        if fp.lower().endswith(".flac"):
-            t = flac_tags(fp)
-        if t is None:
-            t = id3(fp)
-    except Exception:
-        t = None
-    print(json.dumps({"p": fp, "t": t or {}}, ensure_ascii=False))
+cache_path = os.path.expanduser("~/.cache/foobar-swift-tags.json")
+try:
+    with open(cache_path, "r", encoding="utf-8") as fh: cache = json.load(fh)
+except Exception:
+    cache = {}
+exts = (".mp3", ".m4a", ".aac", ".flac", ".wav")
+fresh = {}
+for d, _, files in os.walk(root):
+    for name in files:
+        if not name.lower().endswith(exts): continue
+        fp = os.path.join(d, name)
+        try:
+            st = os.stat(fp)
+        except OSError:
+            continue
+        key = fp.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        sig = [int(st.st_mtime), st.st_size]
+        c = cache.get(key)
+        if c and c[0] == sig:
+            t = c[1]
+        else:
+            t = None
+            try:
+                if fp.lower().endswith(".flac"):
+                    t = flac_tags(fp)
+                if t is None:
+                    t = id3(fp)
+            except Exception:
+                t = None
+            t = t or {}
+        fresh[key] = [sig, t]
+        print(json.dumps({"p": fp, "t": t}, ensure_ascii=False))
+# keep entries of other roots, replace this root's
+merged = {k: v for k, v in cache.items() if not k.startswith(root.rstrip("/") + "/")}
+merged.update(fresh)
+try:
+    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+    tmp = cache_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh: json.dump(merged, fh, ensure_ascii=False)
+    os.replace(tmp, cache_path)
+except Exception:
+    pass
 """#
 
 func fetchRemoteTags(host: String, root: String) async -> [String: RemoteTag] {

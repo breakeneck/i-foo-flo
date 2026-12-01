@@ -5,7 +5,10 @@
 import Foundation
 
 enum Ssh {
-    enum SshError: Error { case failed(String) }
+    enum SshError: LocalizedError {
+        case failed(String)
+        var errorDescription: String? { if case .failed(let m) = self { return m }; return nil }
+    }
     enum State { case online, offline }
 
     static var status: [String: State] = [:]
@@ -48,9 +51,17 @@ enum Ssh {
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
                 p.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command]
                 let pipe = Pipe()
+                let errPipe = Pipe()
                 p.standardOutput = pipe
-                p.standardError = Pipe()
+                p.standardError = errPipe
                 var data = Data()
+                // drain stderr concurrently so a chatty remote can't block on a full pipe
+                var errData = Data()
+                let errDone = DispatchSemaphore(value: 0)
+                DispatchQueue.global().async {
+                    errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    errDone.signal()
+                }
                 do {
                     try p.run()
                     let fh = pipe.fileHandleForReading
@@ -60,10 +71,17 @@ enum Ssh {
                         data.append(chunk)
                     }
                     p.waitUntilExit()
+                    errDone.wait()
                     if p.terminationStatus == 0 {
                         cont.resume(returning: String(decoding: data, as: UTF8.self))
                     } else {
-                        cont.resume(throwing: SshError.failed("ssh exit \(p.terminationStatus)"))
+                        // last meaningful stderr lines (skip ssh's port-forward noise)
+                        let err = String(decoding: errData, as: UTF8.self)
+                            .split(separator: "\n")
+                            .filter { !$0.contains("port forwarding failed") }
+                            .suffix(3).joined(separator: " | ")
+                        cont.resume(throwing: SshError.failed(
+                            "ssh exit \(p.terminationStatus)" + (err.isEmpty ? "" : ": \(err)")))
                     }
                 } catch {
                     cont.resume(throwing: error)

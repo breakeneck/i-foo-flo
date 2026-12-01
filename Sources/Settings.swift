@@ -9,11 +9,15 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var window: NSWindow?
     private var dirsTable: NSTableView!
     private var geniusField: NSTextField!
+    private var aiPathField: NSTextField!
+    private var aiModelField: NSTextField!
     private var lyricsCheck: NSButton!
     private var lastfmCheck: NSButton!
     private var groupsCheck: NSButton!
     private var userField: NSTextField!
     private var passField: NSSecureTextField!
+    private var fmKeyField: NSTextField!
+    private var fmSecretField: NSSecureTextField!
     private var statusLabel: NSTextField!
     private var importBar: NSProgressIndicator!
     private var importLabel: NSTextField!
@@ -43,6 +47,8 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         importCancelBtn.isEnabled = !finished && !cancelled && total > 0
         if cancelled {
             importLabel.stringValue = "імпорт скасовано (\(done) з \(total))"
+        } else if finished, let kp = LastFM.shared.keyProblem {
+            importLabel.stringValue = "✗ зупинено: \(kp)"
         } else if finished {
             importLabel.stringValue = "✓ імпортовано \(done) треків"
         } else if total > 0 {
@@ -141,6 +147,42 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         lyrTab.view = lyrView
         tabs.addTabViewItem(lyrTab)
 
+        // --- AI tab (Claude: questions about lyrics, AI lyrics search)
+        let aiTab = NSTabViewItem(identifier: "ai")
+        aiTab.label = "AI"
+        let aiView = NSView()
+        let kLabel = NSTextField(labelWithString: "Команда claude (Claude Code), порожньо = знайти автоматично:")
+        kLabel.font = .systemFont(ofSize: 11)
+        aiPathField = NSTextField(string: Config.shared.aiClaudePath)
+        aiPathField.placeholderString = LyricsAI.cliPath() ?? "не знайдено — вкажи шлях"
+        let mLabel = NSTextField(labelWithString: "Модель (порожньо = як у Claude Code):")
+        mLabel.font = .systemFont(ofSize: 11)
+        aiModelField = NSTextField(string: Config.shared.aiModel)
+        aiModelField.placeholderString = "напр. sonnet / opus"
+        let aiHint = NSTextField(wrappingLabelWithString:
+            "AI працює через твій встановлений Claude Code — ключі не потрібні. Під панеллю текстів: "
+            + "поле для питань і кнопка «💡 Тлумачення» (бере тлумачення й коментарі з songmeanings.com "
+            + "і шукає у вебі).")
+        aiHint.font = .systemFont(ofSize: 11)
+        aiHint.textColor = .secondaryLabelColor
+        let aiSave = NSButton(title: "Зберегти", target: self, action: #selector(saveAI))
+        aiSave.bezelStyle = .rounded
+        let aiStack = NSStackView(views: [kLabel, aiPathField, mLabel, aiModelField, aiHint, aiSave])
+        aiStack.orientation = .vertical
+        aiStack.alignment = .leading
+        aiStack.translatesAutoresizingMaskIntoConstraints = false
+        aiView.addSubview(aiStack)
+        NSLayoutConstraint.activate([
+            aiStack.topAnchor.constraint(equalTo: aiView.topAnchor, constant: 16),
+            aiStack.leadingAnchor.constraint(equalTo: aiView.leadingAnchor, constant: 16),
+            aiStack.trailingAnchor.constraint(equalTo: aiView.trailingAnchor, constant: -16),
+            aiPathField.widthAnchor.constraint(equalTo: aiStack.widthAnchor),
+            aiModelField.widthAnchor.constraint(equalTo: aiStack.widthAnchor),
+            aiHint.widthAnchor.constraint(equalTo: aiStack.widthAnchor),
+        ])
+        aiTab.view = aiView
+        tabs.addTabViewItem(aiTab)
+
         // --- Last.fm tab
         let fmTab = NSTabViewItem(identifier: "fm")
         fmTab.label = "Last.fm"
@@ -173,9 +215,15 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         importBar.heightAnchor.constraint(equalToConstant: 12).isActive = true
         importLabel = NSTextField(labelWithString: "")
         importLabel.font = .systemFont(ofSize: 11)
+        fmKeyField = NSTextField(string: Config.shared.lastfmApiKey)
+        fmKeyField.placeholderString = "порожньо = вбудований ключ (last.fm/api/account/create)"
+        fmSecretField = NSSecureTextField(string: Config.shared.lastfmApiSecret)
+        fmSecretField.placeholderString = "shared secret"
         let grid = NSGridView(views: [
             [NSTextField(labelWithString: "User:"), userField],
             [NSTextField(labelWithString: "Password:"), passField],
+            [NSTextField(labelWithString: "API key:"), fmKeyField],
+            [NSTextField(labelWithString: "Secret:"), fmSecretField],
             [NSView(), NSStackView(views: [testBtn, fmSave, statusLabel])],
             [NSView(), NSStackView(views: [importBtn, importCancelBtn, importBar, importLabel])],
         ])
@@ -250,10 +298,22 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         AppDelegate.shared?.setLyricsVisible(Config.shared.lyricsEnabled)
     }
 
+    @objc private func saveAI() {
+        Config.shared.aiClaudePath = aiPathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        Config.shared.aiModel = aiModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     @objc private func saveLastfm() {
         Config.shared.lastfmEnabled = lastfmCheck.state == .on
         Config.shared.lastfmUser = userField.stringValue
         Config.shared.lastfmPassword = passField.stringValue
+        let k = fmKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sec = fmSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if k != Config.shared.lastfmApiKey || sec != Config.shared.lastfmApiSecret {
+            Config.shared.lastfmApiKey = k
+            Config.shared.lastfmApiSecret = sec
+            LastFM.shared.resetAuth()
+        }
         statusLabel.stringValue = ""
     }
 
@@ -262,7 +322,12 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         statusLabel.stringValue = "перевірка…"
         Task {
             let ok = await LastFM.shared.login()
-            statusLabel.stringValue = ok ? "✓ вхід успішний" : "✗ не вдалось (перевір логін/пароль)"
+            if let kp = await LastFM.shared.checkKey() {
+                statusLabel.stringValue = "✗ \(kp)"
+                statusLabel.toolTip = kp
+            } else {
+                statusLabel.stringValue = ok ? "✓ вхід успішний" : "✗ не вдалось (перевір логін/пароль)"
+            }
         }
     }
 

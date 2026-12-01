@@ -58,6 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var lyricsScroll: NSScrollView!
     var playlistScroll: NSScrollView!
     var lyricsPane: NSStackView?
+    var aiInput: NSTextField!
+    var aiAnswer: NSTextView!
+    var aiAnswerScroll: NSScrollView!
+    var aiStatus: NSTextField!
+    var aiFindButton: NSButton!
     var lyricsSplit: NSSplitView!
     var outline: NSOutlineView!
     var treeRoots: [FolderNode] = []
@@ -178,8 +183,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
 
         let editItem = main.addItem(withTitle: "Правка", action: nil, keyEquivalent: "")
         let edit = NSMenu(title: "Правка")
-        for (t, sel, k) in [("Виділити все", #selector(NSResponder.selectAll(_:)), "a"),
-                            ("Копіювати", #selector(NSText.copy(_:)), "c")] {
+        // standard text-editing items: without them ⌘V/⌘X/⌘Z never reach text fields
+        edit.addItem(withTitle: "Скасувати", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Повторити", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        for (t, sel, k) in [("Вирізати", #selector(NSText.cut(_:)), "x"),
+                            ("Копіювати", #selector(NSText.copy(_:)), "c"),
+                            ("Вставити", #selector(NSText.paste(_:)), "v"),
+                            ("Виділити все", #selector(NSResponder.selectAll(_:)), "a")] {
             edit.addItem(withTitle: t, action: sel, keyEquivalent: k)
         }
         editItem.submenu = edit
@@ -442,8 +453,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         search.setContentHuggingPriority(.required, for: .vertical)
         lyricsSplit.addArrangedSubview(playlistPane)
         // lyrics pane: editable target header on top, text below
-        let lyricsPane = NSStackView(views: [lyricsHeader, lscroll])
+        // AI box under the lyrics: answers (hidden until first use) + question row
+        aiAnswer = NSTextView()
+        aiAnswer.isEditable = false
+        aiAnswer.isSelectable = true
+        aiAnswer.font = .systemFont(ofSize: 12)
+        aiAnswer.textContainerInset = NSSize(width: 8, height: 8)
+        aiAnswer.autoresizingMask = [.width]
+        let aiScroll = NSScrollView()
+        aiScroll.documentView = aiAnswer
+        aiScroll.hasVerticalScroller = true
+        aiScroll.borderType = .lineBorder
+        aiScroll.isHidden = true
+        aiAnswerScroll = aiScroll
+        aiInput = NSTextField(string: "")
+        aiInput.placeholderString = "Спитати AI про текст… (⏎)"
+        aiInput.font = .systemFont(ofSize: 12)
+        aiInput.target = self
+        aiInput.action = #selector(aiAsk)
+        aiInput.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        aiFindButton = NSButton(title: "💡 Тлумачення", target: self, action: #selector(aiInterpret))
+        aiFindButton.bezelStyle = .rounded
+        aiFindButton.controlSize = .small
+        aiFindButton.toolTip = "AI-інтерпретація пісні: songmeanings (тлумачення + коментарі) і веб"
+        let aiClear = NSButton(title: "✕", target: self, action: #selector(aiClear))
+        aiClear.bezelStyle = .rounded
+        aiClear.controlSize = .small
+        aiClear.toolTip = "Почати розмову з AI заново"
+        aiStatus = NSTextField(labelWithString: "")
+        aiStatus.font = .systemFont(ofSize: 10)
+        aiStatus.textColor = .secondaryLabelColor
+        aiStatus.lineBreakMode = .byTruncatingTail
+        aiStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let aiRow = NSStackView(views: [aiInput, aiFindButton, aiClear])
+        aiRow.spacing = 4
+        // the AI row must never dictate the lyrics pane's minimum width —
+        // otherwise dragging the splitter fights it and the panes jump
+        aiRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        for v in [aiInput, aiFindButton, aiClear] as [NSView] {
+            v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+
+        let lyricsPane = NSStackView(views: [lyricsHeader, lscroll, aiScroll, aiStatus, aiRow])
         self.lyricsPane = lyricsPane
+        for v in [aiScroll, aiStatus, aiRow] as [NSView] {
+            v.widthAnchor.constraint(equalTo: lyricsPane.widthAnchor).isActive = true
+            v.setContentHuggingPriority(.required, for: .vertical)
+        }
+        aiScroll.heightAnchor.constraint(equalToConstant: 220).isActive = true
         lyricsPane.orientation = .vertical
         lyricsPane.alignment = .leading
         lyricsPane.spacing = 4
@@ -454,6 +511,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         lscroll.setContentCompressionResistancePriority(.required, for: .vertical)
         lyricsHeader.setContentHuggingPriority(.required, for: .vertical)
         lyricsSplit.addArrangedSubview(lyricsPane)
+        // dragging one divider must not shove the other panes around:
+        // the tree keeps its width, playlist and lyrics trade space
+        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
+        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 1)
+        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 2)
         treeScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         treeScroll.setContentCompressionResistancePriority(.required, for: .vertical)
         content.addSubview(lyricsSplit)
@@ -912,6 +974,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                 applyFilter()
             }
             // rate-limit / network trouble → back off instead of hammering
+            // the key itself is refused → every further call fails; stop instead
+            // of hammering (and never mark tracks "unknown" because of it)
+            if let kp = LastFM.shared.keyProblem {
+                print("fm backfill stopped: \(kp)")
+                break
+            }
             if fails >= 3 {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 fails = 0
@@ -1128,6 +1196,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         TagEditorWindow.shared.edit(track: t)
     }
 
+    /// After a successful tag write: reflect the new tags in the library, the
+    /// table and the now-playing UI; keep the queue pointing at the same file
+    /// even if the edit re-sorted the list. Returns the updated track.
+    @discardableResult
+    func tagsSaved(original t: Track, values v: TagValues) -> Track? {
+        let key = trackKey(t)
+        let playingKey = currentPlayingKey ?? currentTrack().map(trackKey)
+        var updated: Track?
+        for i in lib.tracks.indices where trackKey(lib.tracks[i]) == key {
+            lib.updateTags(at: i, artist: v.artist, title: v.title, album: v.album,
+                           lyrics: v.lyrics.isEmpty ? nil : v.lyrics)
+            // stats belonged to the old name; show what the cache knows for the new one
+            let c = FmCache.shared.get(artist: v.artist, title: v.title)
+            lib.updateStats(at: i, playcount: c?.playcount, loved: c?.loved)
+            updated = lib.tracks[i]
+        }
+        lib.saveSnapshot()
+        let selKey = filteredIndex(forRow: table.selectedRow).map { trackKey(filtered[$0]) }
+        applyFilter()
+        if let pk = playingKey, let qi = filtered.firstIndex(where: { trackKey($0) == pk }) {
+            queueIndex = qi
+            if pk == key {
+                updateNowPlaying(filtered[qi])
+                loveButton.title = filtered[qi].loved == true ? "♥" : "♡"
+            }
+        }
+        if let sk = selKey, let fi = filtered.firstIndex(where: { trackKey($0) == sk }),
+           let r = row(forFilteredIndex: fi) {
+            table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+        }
+        return updated
+    }
+
+    /// push Last.fm stats for one file into library, table and now-playing UI
+    func applyFmStats(key: String, playcount: Int?, loved: Bool?) {
+        for i in lib.tracks.indices where trackKey(lib.tracks[i]) == key {
+            lib.updateStats(at: i, playcount: playcount, loved: loved)
+        }
+        for i in filtered.indices where trackKey(filtered[i]) == key {
+            filtered[i].playcount = playcount
+            filtered[i].loved = loved
+            if i == queueIndex {
+                loveButton.title = loved == true ? "♥" : "♡"
+                updateNowPlaying(filtered[i])
+            }
+        }
+        table.reloadData()
+    }
+
+    /// Force a Last.fm track.getInfo for the (renamed) track and push the
+    /// playcount/love into the cache, library, table and now-playing state.
+    func refreshFmStats(for t: Track, completion: @escaping @MainActor ((playcount: Int, loved: Bool)?) -> Void) {
+        guard LastFM.shared.isEnabled, !t.artist.isEmpty else { completion(nil); return }
+        let key = trackKey(t)
+        Task { @MainActor in
+            await LastFM.shared.login()
+            let info = await LastFM.shared.info(for: t, force: true)
+            if let info { applyFmStats(key: key, playcount: info.playcount, loved: info.loved) }
+            // the playing track was renamed → tell Last.fm what's really playing
+            if let cur = currentTrack(), trackKey(cur) == key, player.isPlaying {
+                LastFM.shared.updateNowPlaying(artist: cur.artist, title: cur.title)
+            }
+            completion(info)
+        }
+    }
+
     @objc func showProperties() {
         guard let t = ctxTrack() else { return }
         let a = NSAlert()
@@ -1217,6 +1351,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             return r
         }
         return nil
+    }
+
+    // MARK: AI about lyrics
+
+    func aiContext() -> LyricsAI.Context {
+        let t = currentTrack()
+        let header = lyricsHeader.stringValue
+        var artist = t?.artist ?? "", title = t?.title ?? ""
+        // header was edited to another song → talk about that one
+        let parts = header.components(separatedBy: " — ")
+        if parts.count >= 2, header != "\(artist) — \(title)" {
+            artist = parts[0]; title = parts.dropFirst().joined(separator: " — ")
+        }
+        var lyr = lyricsText.string
+        if let r = lyr.range(of: "\n\n— ", options: .backwards) { lyr = String(lyr[..<r.lowerBound]) }
+        if lyr == "— нічого не знайшов —" || lyr == "…" { lyr = "" }
+        let key = (t.map(trackKey) ?? "") + "|" + header
+        return LyricsAI.Context(key: key, artist: artist, title: title, album: t?.album ?? "", lyrics: lyr)
+    }
+
+    @objc func aiAsk() {
+        let q = aiInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        aiInput.stringValue = ""
+        aiRun(q, shown: q)
+    }
+
+    @objc func aiInterpret() { aiRun(LyricsAI.interpretPrompt, shown: "💡 тлумачення") }
+
+    @objc func aiClear() {
+        LyricsAI.shared.reset()
+        aiAnswer.string = ""
+        aiStatus.stringValue = ""
+        aiAnswerScroll.isHidden = true
+    }
+
+    func aiRun(_ q: String, shown: String) {
+        guard !LyricsAI.shared.busy else { aiStatus.stringValue = "зачекай, AI ще відповідає…"; return }
+        let ctx = aiContext()
+        guard !ctx.title.isEmpty else { aiStatus.stringValue = "спершу ввімкни трек"; return }
+        aiAnswerScroll.isHidden = false
+        aiAppend("\n▸ \(shown)\n", bold: true)
+        aiFindButton.isEnabled = false
+        Task { @MainActor in
+            do {
+                let a = try await LyricsAI.shared.ask(q, ctx: ctx) { [weak self] p in
+                    self?.aiStatus.stringValue = p
+                }
+                aiAppend(a + "\n", bold: false)
+                aiStatus.stringValue = ""
+            } catch {
+                aiAppend("✗ \(error.localizedDescription)\n", bold: false)
+                aiStatus.stringValue = ""
+            }
+            aiFindButton.isEnabled = true
+        }
+    }
+
+    func aiAppend(_ text: String, bold: Bool) {
+        guard let ts = aiAnswer.textStorage else { return }
+        let base: [NSAttributedString.Key: Any] = [
+            .font: bold ? NSFont.systemFont(ofSize: 12, weight: .semibold) : NSFont.systemFont(ofSize: 12),
+            .foregroundColor: bold ? NSColor.secondaryLabelColor : NSColor.labelColor,
+        ]
+        var piece = NSAttributedString(string: text, attributes: base)
+        // light markdown (bold/italic/links) from the model, keeping line breaks
+        if !bold, let md = try? NSAttributedString(
+            markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            let m = NSMutableAttributedString(attributedString: md)
+            m.enumerateAttributes(in: NSRange(location: 0, length: m.length)) { attrs, r, _ in
+                var f = NSFont.systemFont(ofSize: 12)
+                if let intent = attrs[.inlinePresentationIntent] as? Int {
+                    let pi = InlinePresentationIntent(rawValue: UInt(intent))
+                    if pi.contains(.stronglyEmphasized) { f = .systemFont(ofSize: 12, weight: .bold) }
+                    if pi.contains(.emphasized) {
+                        f = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask)
+                    }
+                }
+                m.addAttributes([.font: f, .foregroundColor: NSColor.labelColor], range: r)
+            }
+            piece = m
+        }
+        ts.append(piece)
+        aiAnswer.scrollToEndOfDocument(nil)
     }
 
     @objc func lyricsQueryEdited() {

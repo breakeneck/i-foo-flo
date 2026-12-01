@@ -39,6 +39,15 @@ final class Config {
         get { d.string(forKey: "cfg.lastfm_password") ?? "" }
         set { d.set(newValue, forKey: "cfg.lastfm_password") }
     }
+    /// own Last.fm API account (last.fm/api/account/create); empty = built-in key
+    var lastfmApiKey: String {
+        get { d.string(forKey: "cfg.lastfm_api_key") ?? "" }
+        set { d.set(newValue, forKey: "cfg.lastfm_api_key") }
+    }
+    var lastfmApiSecret: String {
+        get { d.string(forKey: "cfg.lastfm_api_secret") ?? "" }
+        set { d.set(newValue, forKey: "cfg.lastfm_api_secret") }
+    }
     var lastfmEnabled: Bool {
         get { d.object(forKey: "cfg.lastfm_enabled") as? Bool ?? true }
         set { d.set(newValue, forKey: "cfg.lastfm_enabled") }
@@ -46,6 +55,16 @@ final class Config {
     var geniusToken: String {
         get { d.string(forKey: "cfg.lyrics_genius_token") ?? "" }
         set { d.set(newValue, forKey: "cfg.lyrics_genius_token") }
+    }
+    /// path to the `claude` CLI for the lyrics assistant (empty = auto-detect)
+    var aiClaudePath: String {
+        get { d.string(forKey: "cfg.ai_claude_path") ?? "" }
+        set { d.set(newValue, forKey: "cfg.ai_claude_path") }
+    }
+    /// model override for `claude --model` (empty = Claude Code's own default)
+    var aiModel: String {
+        get { d.string(forKey: "cfg.ai_model") ?? "" }
+        set { d.set(newValue, forKey: "cfg.ai_model") }
     }
     var lyricsEnabled: Bool {
         get { d.object(forKey: "cfg.lyrics_enabled") as? Bool ?? false }

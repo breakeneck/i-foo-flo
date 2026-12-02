@@ -135,6 +135,11 @@ final class Config {
         get { d.string(forKey: "cfg.selected_key") ?? "" }
         set { d.set(newValue, forKey: "cfg.selected_key") }
     }
+    /// playback queue (track keys, in order) — survives restarts
+    var queueKeys: [String] {
+        get { d.stringArray(forKey: "cfg.queue_keys") ?? [] }
+        set { d.set(newValue, forKey: "cfg.queue_keys") }
+    }
 }
 
 // MARK: - MD5 helper (Last.fm api_sig)

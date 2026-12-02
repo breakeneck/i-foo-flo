@@ -58,6 +58,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var lyricsScroll: NSScrollView!
     var playlistScroll: NSScrollView!
     var lyricsPane: NSStackView?
+    let queue = QueueController()
+    var lyricsMinWidth: NSLayoutConstraint?
     var aiInput: NSTextField!
     var aiAnswer: NSTextView!
     var aiAnswerScroll: NSScrollView!
@@ -91,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         buildMenu()
         buildUI()
         wirePlayer()
+        wireQueue()
         wireMediaKeys()
 
         lib.onUpdated = { [weak self] in self?.lib.hydrateStatsFromCache(); self?.applyFilter(); self?.restoreSession(); self?.startBackfill(); self?.buildTree() }
@@ -163,8 +166,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                         keyEquivalent: ",")
         appMenu.addItem(withTitle: "Рескан бібліотеки", action: #selector(rescan), keyEquivalent: "r")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Вийти", action: #selector(NSApplication.terminate(_:)),
-                        keyEquivalent: "q")
+        // ⌘Q is "add to queue" (foobar habit) — quit moves to ⌥⌘Q
+        let quit = appMenu.addItem(withTitle: "Вийти", action: #selector(NSApplication.terminate(_:)),
+                                   keyEquivalent: "q")
+        quit.keyEquivalentModifierMask = [.command, .option]
         appItem.submenu = appMenu
 
         // playlist/playback menu: ⌘E works from any focus (context-menu key
@@ -172,6 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let plItem = main.addItem(withTitle: "Плейлист", action: nil, keyEquivalent: "")
         let pl = NSMenu(title: "Плейлист")
         pl.addItem(withTitle: "Редагувати теги…", action: #selector(editTagsFromMenu), keyEquivalent: "e")
+        pl.addItem(withTitle: "Додати в чергу", action: #selector(addToQueue), keyEquivalent: "q")
         pl.addItem(withTitle: "Властивості файлу", action: #selector(showProperties), keyEquivalent: "")
         pl.addItem(withTitle: "Лайкнути / зняти лайк", action: #selector(loveFromMenu), keyEquivalent: "")
         pl.addItem(.separator())
@@ -243,6 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
 
     func setLyricsVisible(_ visible: Bool) {
         lyricsVisible = visible
+        lyricsMinWidth?.isActive = visible   // a hidden pane must be allowed to be 0 wide
         lyricsScroll?.isHidden = !visible
         lyricsPane?.isHidden = !visible
         lyricsButton?.state = visible ? .on : .off
@@ -346,6 +353,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         menu.addItem(.separator())
         ctxEditItem = menu.addItem(withTitle: "Редагувати теги… (⌘E)",
                                    action: #selector(editTagsFromMenu), keyEquivalent: "e")
+        ctxQueueItem = menu.addItem(withTitle: "Додати в чергу (⌘Q)",
+                                    action: #selector(addToQueue), keyEquivalent: "")
         ctxPropsItem = menu.addItem(withTitle: "Властивості файлу",
                                     action: #selector(showProperties), keyEquivalent: "")
         ctxLoveItem = menu.addItem(withTitle: "Лайкнути / зняти лайк",
@@ -441,12 +450,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         lyricsSplit.translatesAutoresizingMaskIntoConstraints = false
         lyricsSplit.addArrangedSubview(treePane)
         // playlist pane: search on top, table below — lives inside the middle column
-        let playlistPane = NSStackView(views: [search, scroll])
+        let playlistPane = NSStackView(views: [search, scroll, queue.view])
         playlistPane.orientation = .vertical
         playlistPane.alignment = .leading
         playlistPane.spacing = 6
         search.widthAnchor.constraint(equalTo: playlistPane.widthAnchor).isActive = true
         scroll.widthAnchor.constraint(equalTo: playlistPane.widthAnchor).isActive = true
+        queue.view.widthAnchor.constraint(equalTo: playlistPane.widthAnchor).isActive = true
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
         scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         scroll.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -513,9 +523,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         lyricsSplit.addArrangedSubview(lyricsPane)
         // dragging one divider must not shove the other panes around:
         // the tree keeps its width, playlist and lyrics trade space
-        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
-        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 1)
-        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 2)
+        // Holding priorities must beat the panes' content hugging (250), or
+        // autolayout squeezes a pane back to nothing after a drag. Lowest
+        // holder (playlist) absorbs window resizes; tree and lyrics keep size.
+        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(290), forSubviewAt: 0)
+        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(270), forSubviewAt: 1)
+        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(280), forSubviewAt: 2)
+        // minimum widths: no pane can be dragged/squeezed shut
+        let minTree = treePane.widthAnchor.constraint(greaterThanOrEqualToConstant: 120)
+        let minList = playlistPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 260)
+        let minLyr = lyricsPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 240)
+        for c in [minTree, minList, minLyr] { c.priority = NSLayoutConstraint.Priority(999); c.isActive = true }
+        lyricsMinWidth = minLyr
         treeScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         treeScroll.setContentCompressionResistancePriority(.required, for: .vertical)
         content.addSubview(lyricsSplit)
@@ -653,6 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             }
             // typing in any text field (search, lyrics header): let keys through
             if self.window.firstResponder is NSText { return ev }
+            if self.queue.handlesKey(ev) { return nil }
             if ev.keyCode == 36, let fi = self.filteredIndex(forRow: self.table.selectedRow) {
                 self.playRow(fi); return nil
             }
@@ -836,6 +856,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         // wait for real data: scan start fires onUpdated with an empty list
         guard !sessionRestored, !filtered.isEmpty else { return }
         sessionRestored = true
+        restoreQueue()
         let c = Config.shared
         // folder filter that was active
         if !c.folderFilterPath.isEmpty {
@@ -900,6 +921,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     func playRelative(_ delta: Int) {
+        if delta > 0, let q = queue.pop() { playQueued(q); return }
         guard !filtered.isEmpty else { return }
         if delta < 0, player.av.currentTime().seconds > 3 { player.seek(0); return }
         if Config.shared.shuffle && delta > 0 {
@@ -1073,6 +1095,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     // MARK: context menu / F2 — tags, properties, love
 
     var ctxEditItem: NSMenuItem?
+    var ctxQueueItem: NSMenuItem?
     var ctxPropsItem: NSMenuItem?
     var ctxLoveItem: NSMenuItem?
     var ctxDeleteItem: NSMenuItem?
@@ -1164,6 +1187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         }
         let has = ctxTrack() != nil
         ctxEditItem?.isEnabled = has
+        ctxQueueItem?.isEnabled = has
         ctxPropsItem?.isEnabled = has
         ctxLoveItem?.isEnabled = has && LastFM.shared.isEnabled
         ctxDeleteItem?.isEnabled = has
@@ -1213,6 +1237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             updated = lib.tracks[i]
         }
         lib.saveSnapshot()
+        if let u = updated { queue.update(key: key, keyOf: trackKey, with: u) }
         let selKey = filteredIndex(forRow: table.selectedRow).map { trackKey(filtered[$0]) }
         applyFilter()
         if let pk = playingKey, let qi = filtered.firstIndex(where: { trackKey($0) == pk }) {
@@ -1260,6 +1285,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             }
             completion(info)
         }
+    }
+
+    // MARK: queue
+
+    @objc func addToQueue() {
+        // all selected rows; a right-clicked row outside the selection wins
+        var picked: [Track] = []
+        if table.clickedRow >= 0, !table.selectedRowIndexes.contains(table.clickedRow) {
+            if let t = ctxTrack() { picked = [t] }
+        } else {
+            picked = table.selectedRowIndexes.compactMap { filteredIndex(forRow: $0) }.map { filtered[$0] }
+        }
+        guard !picked.isEmpty else { return }
+        queue.add(picked, key: trackKey)
+    }
+
+    /// play a track taken from the queue; if the current filter hides it,
+    /// widen the view so playback state (index, scrobble, lyrics) stays sane
+    func playQueued(_ t: Track) {
+        let key = trackKey(t)
+        if filtered.firstIndex(where: { trackKey($0) == key }) == nil {
+            search.stringValue = ""
+            folderFilter = nil
+            outline.deselectAll(nil)
+            applyFilter()
+        }
+        guard let fi = filtered.firstIndex(where: { trackKey($0) == key }) else { return }
+        playRow(fi)
+        if let r = row(forFilteredIndex: fi) {
+            table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+            table.scrollRowToVisible(r)
+        }
+    }
+
+    func wireQueue() {
+        queue.onPlay = { [weak self] t in self?.playQueued(t) }
+        queue.onChange = { [weak self] in
+            guard let self else { return }
+            Config.shared.queueKeys = self.queue.items.map(self.trackKey)
+            self.table.reloadData()
+        }
+    }
+
+    /// after the first real library load: bring back last session's queue
+    func restoreQueue() {
+        let keys = Config.shared.queueKeys
+        guard !keys.isEmpty, queue.items.isEmpty else { return }
+        var byKey: [String: Track] = [:]
+        for t in lib.tracks { byKey[trackKey(t)] = t }
+        queue.set(keys.compactMap { byKey[$0] })
     }
 
     @objc func showProperties() {
@@ -1695,7 +1770,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let text: String
         switch id {
         case "love": text = t.loved == true ? "♥" : ""
-        case "title": text = t.title
+        case "title":
+            let pos = queue.positions(of: trackKey(t), keyOf: trackKey)
+            text = pos.isEmpty ? t.title : pos.map { "[\($0)]" }.joined() + " " + t.title
         case "artist": text = t.artist
         case "album": text = t.album
         case "dur": text = t.duration > 0 ? fmt(t.duration) : ""

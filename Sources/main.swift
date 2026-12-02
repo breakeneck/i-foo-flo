@@ -166,10 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                         keyEquivalent: ",")
         appMenu.addItem(withTitle: "Рескан бібліотеки", action: #selector(rescan), keyEquivalent: "r")
         appMenu.addItem(.separator())
-        // ⌘Q is "add to queue" (foobar habit) — quit moves to ⌥⌘Q
-        let quit = appMenu.addItem(withTitle: "Вийти", action: #selector(NSApplication.terminate(_:)),
-                                   keyEquivalent: "q")
-        quit.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Вийти", action: #selector(NSApplication.terminate(_:)),
+                        keyEquivalent: "q")
         appItem.submenu = appMenu
 
         // playlist/playback menu: ⌘E works from any focus (context-menu key
@@ -178,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let pl = NSMenu(title: "Плейлист")
         pl.addItem(withTitle: "Редагувати теги…", action: #selector(editTagsFromMenu), keyEquivalent: "e")
         pl.addItem(withTitle: "Додати в чергу", action: #selector(addToQueue), keyEquivalent: "q")
+        pl.item(at: pl.items.count - 1)?.keyEquivalentModifierMask = [.control]
         pl.addItem(withTitle: "Властивості файлу", action: #selector(showProperties), keyEquivalent: "")
         pl.addItem(withTitle: "Лайкнути / зняти лайк", action: #selector(loveFromMenu), keyEquivalent: "")
         pl.addItem(.separator())
@@ -353,7 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         menu.addItem(.separator())
         ctxEditItem = menu.addItem(withTitle: "Редагувати теги… (⌘E)",
                                    action: #selector(editTagsFromMenu), keyEquivalent: "e")
-        ctxQueueItem = menu.addItem(withTitle: "Додати в чергу (⌘Q)",
+        ctxQueueItem = menu.addItem(withTitle: "Додати в чергу (⌃Q)",
                                     action: #selector(addToQueue), keyEquivalent: "")
         ctxPropsItem = menu.addItem(withTitle: "Властивості файлу",
                                     action: #selector(showProperties), keyEquivalent: "")

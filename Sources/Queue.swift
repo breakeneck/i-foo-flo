@@ -1,4 +1,4 @@
-// Playback queue (foobar-style): tracks added with ⌘Q / context menu play
+// Playback queue (foobar-style): tracks added with ⌃Q / context menu play
 // next, in order, before the playlist continues. Shown under the playlist.
 
 import AppKit

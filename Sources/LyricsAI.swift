@@ -76,17 +76,53 @@ final class LyricsAI {
     /// what a song's AI note is; rawValue = DB kind, tagKey = file tag field
     enum Kind: String, CaseIterable {
         case interpretation, translation, chat
+        case words     // hidden per-word glossary (popup on a word click), made with the translation
         var tagKey: String {
             switch self {
             case .interpretation: return "INTERPRETATION"
             case .translation: return "TRANSLATION"
             case .chat: return "AI_CHAT"
+            case .words: return "WORD_TRANSLATIONS"
             }
         }
     }
 
     static func prompt(for kind: Kind) -> String {
-        kind == .translation ? translatePrompt : interpretPrompt
+        switch kind {
+        case .translation: return translatePrompt
+        case .words: return wordsPrompt
+        default: return interpretPrompt
+        }
+    }
+
+    static let wordsPrompt = """
+        Склади словник до тексту цієї пісні: КОЖНЕ різне слово з тексту (кожне лише раз, \
+        включно зі службовими), з українським перекладом саме в тому значенні, в якому воно \
+        вжите в пісні. Формат — суворо, без вступу й без нічого іншого, рядок на слово:
+        `слово | переклад`
+        Слово — маленькими літерами, точно як написано в тексті, разом з апострофом чи дефісом, \
+        якщо вони є (l'amour, c'est, peut-être, gonna). Для граматичних форм (дієвідміна, множина, \
+        рід) після перекладу в дужках — початкова форма та її значення, напр. \
+        `tais | замовкни (taire — мовчати)`. Сленг і ідіоматичні вживання — коротко поясни в дужках. \
+        Якщо пісня українською — не пиши нічого.
+        """
+
+    /// "word | translation" lines → [lowercased word: translation]
+    static func parseWords(_ s: String) -> [String: String] {
+        var d: [String: String] = [:]
+        for line in s.components(separatedBy: "\n") {
+            guard let bar = line.firstIndex(of: "|") else { continue }
+            let w = normWord(String(line[..<bar]))
+            let t = line[line.index(after: bar)...].trimmingCharacters(in: .whitespaces)
+            if !w.isEmpty, !t.isEmpty, d[w] == nil { d[w] = t }
+        }
+        return d
+    }
+
+    static func normWord(_ s: String) -> String {
+        s.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: CharacterSet.whitespaces.union(.punctuationCharacters).subtracting(CharacterSet(charactersIn: "'-")))
+            .trimmingCharacters(in: .whitespaces)
     }
 
     /// first-turn context: the song, its lyrics, songmeanings page

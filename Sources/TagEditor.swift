@@ -381,11 +381,11 @@ enum TagWriter {
 
 // MARK: - AI notes stored in the file's tags
 // MP3: ID3 TXXX frames (description = key); FLAC: Vorbis comments.
-// Keys: INTERPRETATION, TRANSLATION, AI_CHAT. Other formats aren't written
+// Keys: INTERPRETATION, TRANSLATION, AI_CHAT, WORD_TRANSLATIONS. Other formats aren't written
 // (the local DB still has them).
 
 extension TagWriter {
-    static let aiKeys = ["INTERPRETATION", "TRANSLATION", "AI_CHAT"]
+    static let aiKeys = ["INTERPRETATION", "TRANSLATION", "AI_CHAT", "WORD_TRANSLATIONS"]
 
     static func supportsAINotes(_ path: String) -> Bool {
         ["mp3", "flac"].contains((path as NSString).pathExtension.lowercased())
@@ -462,7 +462,7 @@ extension TagWriter {
         p = sys.argv[1]
         write = len(sys.argv) > 2
         notes = json.loads(base64.b64decode(sys.argv[2]).decode()) if write else {}
-        KEYS = ['INTERPRETATION', 'TRANSLATION', 'AI_CHAT']
+        KEYS = ['INTERPRETATION', 'TRANSLATION', 'AI_CHAT', 'WORD_TRANSLATIONS']
         if p.lower().endswith('.flac'):
             from mutagen.flac import FLAC
             audio = FLAC(p)

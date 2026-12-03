@@ -74,6 +74,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var aiLyricsMinWidth: NSLayoutConstraint?
     var aiLayoutButton: NSButton!
     var aiTransLines = 0          // translation lines aligned 1:1 with the lyric lines
+    var wordPopover: NSPopover?   // word click in the lyrics → its translation
+    var wordPopLabel: NSTextField?
+    var wordPopWord = ""
     var lyricsSplit: NSSplitView!
     var outline: NSOutlineView!
     var treeRoots: [FolderNode] = []
@@ -559,7 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let modeTitles = ["💡 Тлумачення", "🌐 Переклад", "💬 Питання"]
         let modeTips = ["Тлумачення пісні (songmeanings + веб). Ще раз — сховати",
-                        "Переклад тексту українською. Ще раз — сховати",
+                        "Переклад тексту українською (+ переклад кожного слова — клікни слово в ліриці). Ще раз — сховати",
                         "Питання про пісню, історія зберігається. Ще раз — сховати"]
         for (i, t) in modeTitles.enumerated() {
             let b = NSButton(title: t, target: self, action: #selector(aiModeClicked(_:)))
@@ -719,6 +722,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
+        // single click on a lyric word → popup with its translation (the
+        // hidden per-word glossary that comes with the 🌐 translation)
+        NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] ev in
+            guard let self, ev.window == self.window, ev.clickCount == 1,
+                  self.lyricsText.window != nil,
+                  self.lyricsText.visibleRect.contains(self.lyricsText.convert(ev.locationInWindow, from: nil))
+            else { return ev }
+            let loc = ev.locationInWindow
+            self.afterMouseUp { self.lyricsWordClicked(windowPoint: loc) }
+            return ev
+        }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev in
             guard let self, ev.window == self.window else { return ev }
             // Qt-parity global-to-window shortcuts: these win over focused
@@ -1547,6 +1561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         guard song.key != aiSong?.key || song.path != aiSong?.path else { return }
         aiSong = song
         aiNotes = [:]
+        wordPopover?.close()
         aiChatPending = nil
         for k in LyricsAI.Kind.allCases {
             if let n = LyricsCache.shared.note(k.rawValue, artist: artist, title: title) { aiNotes[k] = n }
@@ -1705,8 +1720,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             }
             do {
                 var text = try await LyricsAI.shared.generate(kind, ctx: ctx, prompt: prompt) { [weak self] p in
-                    guard let self, self.aiSong?.key == song.key, self.aiMode == kind else { return }
-                    self.aiStatus.stringValue = p
+                    guard let self, self.aiSong?.key == song.key, self.aiMode == kind || kind == .words
+                    else { return }
+                    self.aiStatus.stringValue = kind == .words ? "словник слів: " + p : p
                 }.trimmingCharacters(in: .whitespacesAndNewlines)
                 if prompt != nil, let lines, let aligned = Self.alignTranslation(text, lines: lines,
                         times: times?.count == lines.count ? times : nil) {
@@ -1715,9 +1731,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                 LyricsCache.shared.setNote(kind.rawValue, artist: song.artist, title: song.title,
                                            path: song.path, text: text, tagged: 0)
                 if aiSong?.key == song.key { aiNotes[kind] = text; aiStatus.stringValue = savedNote(song) }
+                if kind == .words {
+                    if aiSong?.key == song.key { refreshWordPopup() }
+                } else if kind == .translation {
+                    generateNote(.words)    // hidden glossary for word clicks, comes with every translation
+                }
                 flushAINotes()
             } catch {
-                if aiSong?.key == song.key { aiStatus.stringValue = "✗ \(error.localizedDescription)" }
+                if aiSong?.key == song.key {
+                    aiStatus.stringValue = (kind == .words ? "✗ словник слів: " : "✗ ") + error.localizedDescription
+                    if kind == .words { refreshWordPopup() }
+                }
             }
         }
     }
@@ -1931,6 +1955,133 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         lastLyricsIdx = idx
         highlightLyricsLine(idx)
         highlightTranslationLine(idx)   // translation pane follows playback too
+    }
+
+    // MARK: word popup (click a lyric word → its translation)
+
+    /// run `f` once the mouse button is up (NSTextView tracks the click in its own loop)
+    func afterMouseUp(_ f: @escaping () -> Void, tries: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+            if NSEvent.pressedMouseButtons & 1 != 0, tries < 300 { self.afterMouseUp(f, tries: tries + 1) }
+            else { f() }
+        }
+    }
+
+    /// word (letters/digits with inner ' ’ -) around character index i
+    static func wordRange(_ ns: NSString, at i: Int) -> NSRange? {
+        func isWord(_ k: Int) -> Bool {
+            guard k >= 0, k < ns.length else { return false }
+            let c = ns.substring(with: ns.rangeOfComposedCharacterSequence(at: k))
+            return c.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) } || c == "'" || c == "’" || c == "-"
+        }
+        guard isWord(i) else { return nil }
+        var a = i, b = i
+        while isWord(a - 1) { a -= 1 }
+        while isWord(b + 1) { b += 1 }
+        var r = NSRange(location: a, length: b - a + 1)
+        // no leading/trailing apostrophes or dashes
+        while r.length > 0, "'’-".contains(ns.substring(with: NSRange(location: r.location, length: 1))) {
+            r.location += 1; r.length -= 1
+        }
+        while r.length > 0, "'’-".contains(ns.substring(with: NSRange(location: NSMaxRange(r) - 1, length: 1))) {
+            r.length -= 1
+        }
+        return r.length > 0 ? r : nil
+    }
+
+    /// glossary entry for a word; l'amour / peut-être fall back to their parts
+    static func wordTranslation(_ word: String, in dict: [String: String]) -> String? {
+        let w = LyricsAI.normWord(word)
+        if let t = dict[w] { return t }
+        let parts = w.components(separatedBy: CharacterSet(charactersIn: "'-")).filter { !$0.isEmpty }
+        guard parts.count > 1 else { return nil }
+        let found = parts.compactMap { p in (dict[p] ?? dict[p + "'"]).map { "\(p) — \($0)" } }
+        return found.isEmpty ? nil : found.joined(separator: "\n")
+    }
+
+    func lyricsWordClicked(windowPoint: NSPoint) {
+        guard lyricsVisible, lyricsText.selectedRange().length == 0,
+              let lm = lyricsText.layoutManager, let tc = lyricsText.textContainer,
+              let song = aiSong, !song.title.isEmpty else { return }
+        var p = lyricsText.convert(windowPoint, from: nil)
+        p.x -= lyricsText.textContainerOrigin.x
+        p.y -= lyricsText.textContainerOrigin.y
+        let gi = lm.glyphIndex(for: p, in: tc, fractionOfDistanceThroughGlyph: nil)
+        guard gi < lm.numberOfGlyphs,
+              lm.boundingRect(forGlyphRange: NSRange(location: gi, length: 1), in: tc).insetBy(dx: -1, dy: -1).contains(p)
+        else { return }
+        let ns = lyricsText.string as NSString
+        let ci = lm.characterIndexForGlyph(at: gi)
+        guard Self.lineIndex(ns, at: ci) < lyricLineCount(), let wr = Self.wordRange(ns, at: ci) else { return }
+        wordPopWord = ns.substring(with: wr)
+        Task { @MainActor in
+            // the translation (and its glossary) may still only be in the file's tag
+            if aiNotes[.translation]?.isEmpty != false || aiNotes[.words]?.isEmpty != false {
+                await loadTagNotes(song)
+            }
+            guard aiSong?.key == song.key else { return }
+            let hasTranslation = aiNotes[.translation]?.isEmpty == false
+            // older translations came without a glossary — make it now, once
+            if hasTranslation, aiNotes[.words]?.isEmpty != false { generateNote(.words) }
+            showWordPopup(range: wr, hasTranslation: hasTranslation)
+        }
+    }
+
+    func wordPopupText() -> (head: String, body: String) {
+        let w = wordPopWord
+        guard let song = aiSong else { return (w, "") }
+        if let g = aiNotes[.words], !g.isEmpty {
+            return (w, Self.wordTranslation(w, in: LyricsAI.parseWords(g)) ?? "— у словнику цієї пісні немає")
+        }
+        if aiRunning.contains(LyricsAI.Kind.words.rawValue + "|" + song.key) { return (w, "⏳ claude складає словник слів…") }
+        if aiNotes[.translation]?.isEmpty != false { return (w, "Спершу зроби 🌐 Переклад — з ним з'явиться й переклад кожного слова.") }
+        return (w, "словника немає (див. статус під лірикою)")
+    }
+
+    func showWordPopup(range: NSRange, hasTranslation: Bool) {
+        guard let lm = lyricsText.layoutManager, let tc = lyricsText.textContainer else { return }
+        wordPopover?.close()
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.preferredMaxLayoutWidth = 280
+        label.isSelectable = true
+        let vc = NSViewController()
+        let box = NSView()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8),
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
+        ])
+        vc.view = box
+        wordPopLabel = label
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.contentViewController = vc
+        wordPopover = pop
+        refreshWordPopup()
+        let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        var rect = lm.boundingRect(forGlyphRange: glyphs, in: tc)
+        rect.origin.x += lyricsText.textContainerOrigin.x
+        rect.origin.y += lyricsText.textContainerOrigin.y
+        pop.show(relativeTo: rect, of: lyricsText, preferredEdge: .maxY)
+    }
+
+    /// popup text (also when the glossary arrives while it is open)
+    func refreshWordPopup() {
+        guard let label = wordPopLabel, wordPopover?.isShown == true else { return }
+        let t = wordPopupText()
+        let s = NSMutableAttributedString(string: t.head + "\n", attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.labelColor])
+        s.append(NSAttributedString(string: t.body, attributes: [
+            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]))
+        label.attributedStringValue = s
+        if let v = wordPopover?.contentViewController?.view {
+            v.layoutSubtreeIfNeeded()
+            wordPopover?.contentSize = v.fittingSize
+        }
     }
 
     // MARK: line sync (lyrics ↔ translation)

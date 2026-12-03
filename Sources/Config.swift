@@ -71,6 +71,14 @@ final class Config {
         get { d.string(forKey: "cfg.ai_mode") ?? "" }
         set { d.set(newValue, forKey: "cfg.ai_mode") }
     }
+    /// AI panel next to the lyrics (true) or under them (false) — per mode
+    func aiSideBySide(_ mode: String) -> Bool { d.bool(forKey: "cfg.ai_side_\(mode)") }
+    func setAiSideBySide(_ mode: String, _ v: Bool) { d.set(v, forKey: "cfg.ai_side_\(mode)") }
+    /// width of the AI panel when it sits next to the lyrics (0 = half)
+    var aiPanelWidth: Double {
+        get { d.object(forKey: "cfg.ai_panel_w") as? Double ?? 0 }
+        set { d.set(newValue, forKey: "cfg.ai_panel_w") }
+    }
     /// height of the AI panel (splitter under the lyrics)
     var aiPanelHeight: Double {
         get { d.object(forKey: "cfg.ai_panel_h") as? Double ?? 240 }

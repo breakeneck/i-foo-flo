@@ -70,6 +70,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var aiSplit: NSSplitView!
     var aiBox: NSStackView!
     var aiBoxMinHeight: NSLayoutConstraint?
+    var aiBoxMinWidth: NSLayoutConstraint?
+    var aiLyricsMinWidth: NSLayoutConstraint?
+    var aiLayoutButton: NSButton!
+    var aiTransLines = 0          // translation lines aligned 1:1 with the lyric lines
     var lyricsSplit: NSSplitView!
     var outline: NSOutlineView!
     var treeRoots: [FolderNode] = []
@@ -496,7 +500,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiClearButton.bezelStyle = .rounded
         aiClearButton.controlSize = .small
         aiClearButton.toolTip = "Стерти історію питань до цієї пісні (і з тегу)"
-        let aiActionRow = NSStackView(views: [aiInput, aiGenButton, aiClearButton])
+        aiLayoutButton = NSButton(title: "⇆", target: self, action: #selector(aiLayoutClicked))
+        aiLayoutButton.bezelStyle = .rounded
+        aiLayoutButton.controlSize = .small
+        let aiActionRow = NSStackView(views: [aiInput, aiGenButton, aiClearButton, NSView(), aiLayoutButton])
         aiActionRow.spacing = 4
         aiActionRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
         for v in [aiInput, aiGenButton, aiClearButton] as [NSView] {
@@ -508,12 +515,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiBox.spacing = 4
         aiScroll.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
         aiActionRow.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
+        aiActionRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
         aiActionRow.setHuggingPriority(.required, for: .vertical)
         aiBox.isHidden = true
         self.aiBox = aiBox
         let minBox = aiBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 80)
         minBox.priority = NSLayoutConstraint.Priority(999)
         aiBoxMinHeight = minBox
+        // side-by-side layout: neither half may be squeezed shut
+        let minBoxW = aiBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 140)
+        minBoxW.priority = NSLayoutConstraint.Priority(999)
+        aiBoxMinWidth = minBoxW
+        let minLyrW = lscroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 140)
+        minLyrW.priority = NSLayoutConstraint.Priority(999)
+        aiLyricsMinWidth = minLyrW
+        for v in [lscroll, aiBox, aiScroll] as [NSView] {
+            v.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        }
+        // click a line in the lyrics ↔ the same line lights up in the translation
+        lyricsText.delegate = self
+        aiAnswer.delegate = self
 
         aiSplit = NSSplitView()
         aiSplit.isVertical = false
@@ -1554,8 +1575,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             b.state = mode == LyricsAI.Kind.allCases[i] ? .on : .off
         }
         let show = mode != nil
+        let side = mode.map { Config.shared.aiSideBySide($0.rawValue) } ?? false
+        if aiSplit.isVertical != side {
+            aiSplit.isVertical = side
+            aiSplit.adjustSubviews()
+        }
+        aiLayoutButton.title = side ? "⇅" : "⇆"
+        aiLayoutButton.toolTip = side ? "Поставити панель під текстом пісні (для цього режиму)"
+                                      : "Поставити панель поруч із текстом пісні (для цього режиму)"
         aiBox.isHidden = !show
-        aiBoxMinHeight?.isActive = show
+        aiBoxMinHeight?.isActive = show && !side
+        aiBoxMinWidth?.isActive = show && side
+        aiLyricsMinWidth?.isActive = show && side
         aiStatus.stringValue = ""
         renderAI()
         if show { placeAISplit() }
@@ -1564,7 +1595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
 
     func placeAISplit(attempt: Int = 0) {
         DispatchQueue.main.async { [self] in
-            let H = aiSplit.bounds.height
+            let side = aiSplit.isVertical
+            let H = side ? aiSplit.bounds.width : aiSplit.bounds.height
             guard aiMode != nil, lyricsVisible else { return }
             // before the first real layout the split is tiny — try again shortly
             guard H > 200 else {
@@ -1573,9 +1605,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                 }
                 return
             }
-            let h = min(max(Config.shared.aiPanelHeight, 80), H - 60 - aiSplit.dividerThickness)
+            let t = aiSplit.dividerThickness
+            let h = side
+                ? min(max(Config.shared.aiPanelWidth > 0 ? Config.shared.aiPanelWidth : (H - t) / 2, 140), H - 140 - t)
+                : min(max(Config.shared.aiPanelHeight, 80), H - 60 - t)
             aiPlacing = true
-            aiSplit.setPosition(H - h - aiSplit.dividerThickness, ofDividerAt: 0)
+            aiSplit.setPosition(H - h - t, ofDividerAt: 0)
             aiPlacing = false
         }
     }
@@ -1584,9 +1619,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         // only a real drag by the user is remembered (never layout passes)
         let ev = NSApp.currentEvent?.type
         guard !aiPlacing, ev == .leftMouseDragged || ev == .leftMouseUp,
-              aiMode != nil, !aiBox.isHidden, lyricsVisible,
-              aiSplit.bounds.height > 200, aiBox.frame.height >= 80 else { return }
-        Config.shared.aiPanelHeight = Double(aiBox.frame.height)
+              aiMode != nil, !aiBox.isHidden, lyricsVisible else { return }
+        if aiSplit.isVertical {
+            guard aiSplit.bounds.width > 200, aiBox.frame.width >= 140 else { return }
+            Config.shared.aiPanelWidth = Double(aiBox.frame.width)
+        } else {
+            guard aiSplit.bounds.height > 200, aiBox.frame.height >= 80 else { return }
+            Config.shared.aiPanelHeight = Double(aiBox.frame.height)
+        }
     }
 
     /// saved note → else the file's tag → else (if asked) generate
@@ -1631,6 +1671,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         await task.value
     }
 
+    /// ⇆ / ⇅: this mode's panel goes next to / under the lyrics (remembered per mode)
+    @objc func aiLayoutClicked() {
+        guard let m = aiMode else { return }
+        Config.shared.setAiSideBySide(m.rawValue, !Config.shared.aiSideBySide(m.rawValue))
+        applyAIMode()
+    }
+
     @objc func aiGenClicked() {
         if let m = aiMode, m != .chat { generateNote(m) }
     }
@@ -1641,17 +1688,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         guard !aiRunning.contains(rk) else { return }
         aiRunning.insert(rk)
         renderAI()
-        let ctx = aiContext()
+        var ctx = aiContext()
+        // translation of known lyrics: line by line, stored with the same
+        // LRC timestamps when the lyrics are synced
+        var prompt: String?
+        let lines = kind == .translation ? currentLyricLines() : nil
+        let times = currentLyrics?.synced.map(\.time)
+        if let lines, lines.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            prompt = LyricsAI.alignedTranslatePrompt(lines)
+            ctx.lyrics = "(the same lyrics are given as numbered lines below)"
+        }
         Task { @MainActor in
             defer {
                 aiRunning.remove(rk)
                 if aiSong?.key == song.key { renderAI() }
             }
             do {
-                let text = try await LyricsAI.shared.generate(kind, ctx: ctx) { [weak self] p in
+                var text = try await LyricsAI.shared.generate(kind, ctx: ctx, prompt: prompt) { [weak self] p in
                     guard let self, self.aiSong?.key == song.key, self.aiMode == kind else { return }
                     self.aiStatus.stringValue = p
                 }.trimmingCharacters(in: .whitespacesAndNewlines)
+                if prompt != nil, let lines, let aligned = Self.alignTranslation(text, lines: lines,
+                        times: times?.count == lines.count ? times : nil) {
+                    text = aligned
+                }
                 LyricsCache.shared.setNote(kind.rawValue, artist: song.artist, title: song.title,
                                            path: song.path, text: text, tagged: 0)
                 if aiSong?.key == song.key { aiNotes[kind] = text; aiStatus.stringValue = savedNote(song) }
@@ -1733,7 +1793,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             return
         }
         let note = aiNotes[mode] ?? ""
+        aiTransLines = 0
         aiGenButton.title = note.isEmpty ? "✨ Згенерувати" : "↻ Заново"
+        if mode == .translation, !note.isEmpty {
+            let t = Self.splitTranslation(note)
+            aiTransLines = t.lines.count
+            if let ts = aiAnswer.textStorage {
+                ts.append(NSAttributedString(string: t.lines.joined(separator: "\n") + "\n", attributes: [
+                    .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]))
+            }
+            if !t.notes.isEmpty { aiAppend("\n" + t.notes + "\n", bold: false) }
+            aiAnswer.scrollToBeginningOfDocument(nil)
+            if lastLyricsIdx >= 0 { highlightTranslationLine(lastLyricsIdx) }
+            return
+        }
         aiGenButton.isEnabled = !running && aiSong?.title.isEmpty == false
         if !note.isEmpty {
             aiAppend(note + "\n", bold: false)
@@ -1854,36 +1927,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     func lyricsTick(_ cur: TimeInterval) {
         guard let r = currentLyrics, !r.synced.isEmpty, lyricsVisible else { return }
         let idx = max(0, r.synced.lastIndex { $0.time <= cur } ?? 0)
-        guard idx != lastLyricsIdx, let ts = lyricsText.textStorage,
-              let container = lyricsText.textContainer,
-              let lm = lyricsText.layoutManager else { return }
+        guard idx != lastLyricsIdx else { return }
         lastLyricsIdx = idx
-        let ns = ts.string as NSString
-        // dim everything, then bold + full-color the active line
-        ts.setAttributes([
-            .font: NSFont.systemFont(ofSize: 14),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ], range: NSRange(location: 0, length: ns.length))
-        var pos = 0
-        for i in 0..<idx { pos += r.synced[i].text.count + 1 }
-        guard pos < ns.length else { return }
-        var start = pos
-        while start > 0 && ns.character(at: start - 1) != 10 { start -= 1 }
-        var end = pos
-        while end < ns.length && ns.character(at: end) != 10 { end += 1 }
-        let para = NSRange(location: start, length: end - start)
-        ts.addAttributes([
-            .font: NSFont.systemFont(ofSize: 15, weight: .semibold),
-            .foregroundColor: NSColor.labelColor,
-        ], range: para)
-        // keep the active line centered in the visible area
-        if let clip = lyricsText.enclosingScrollView?.contentView {
-            let lineRect = lm.boundingRect(forGlyphRange: NSRange(location: start, length: 1),
-                                           in: container)
-            let maxY = max(0, lyricsText.frame.height - clip.bounds.height)
-            let y = min(max(0, lineRect.midY - clip.bounds.height / 2), maxY)
-            clip.scroll(NSPoint(x: 0, y: y))
+        highlightLyricsLine(idx)
+        highlightTranslationLine(idx)   // translation pane follows playback too
+    }
+
+    // MARK: line sync (lyrics ↔ translation)
+
+    /// range of the i-th "\n"-separated line
+    static func lineRange(_ ns: NSString, line i: Int) -> NSRange? {
+        var start = 0
+        for _ in 0..<i {
+            let r = ns.range(of: "\n", options: [], range: NSRange(location: start, length: ns.length - start))
+            if r.location == NSNotFound { return nil }
+            start = r.location + 1
         }
+        guard start <= ns.length else { return nil }
+        let r = ns.range(of: "\n", options: [], range: NSRange(location: start, length: ns.length - start))
+        return NSRange(location: start, length: (r.location == NSNotFound ? ns.length : r.location) - start)
+    }
+
+    static func lineIndex(_ ns: NSString, at loc: Int) -> Int {
+        var n = 0, p = 0
+        while p < min(loc, ns.length) {
+            let r = ns.range(of: "\n", options: [], range: NSRange(location: p, length: min(loc, ns.length) - p))
+            if r.location == NSNotFound { break }
+            n += 1; p = r.location + 1
+        }
+        return n
+    }
+
+    func scrollToCenter(_ tv: NSTextView, _ range: NSRange) {
+        guard let lm = tv.layoutManager, let container = tv.textContainer,
+              let clip = tv.enclosingScrollView?.contentView else { return }
+        let glyphs = lm.glyphRange(forCharacterRange: NSRange(location: range.location, length: max(1, range.length)),
+                                   actualCharacterRange: nil)
+        let rect = lm.boundingRect(forGlyphRange: glyphs, in: container)
+        let maxY = max(0, tv.frame.height - clip.bounds.height)
+        let y = min(max(0, rect.midY + tv.textContainerInset.height - clip.bounds.height / 2), maxY)
+        clip.scroll(NSPoint(x: 0, y: y))
+        tv.enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
+    func lyricLineCount() -> Int {
+        guard let r = currentLyrics else { return 0 }
+        return r.synced.isEmpty ? (r.plain ?? "").components(separatedBy: "\n").count : r.synced.count
+    }
+
+    func currentLyricLines() -> [String]? {
+        guard let r = currentLyrics else { return nil }
+        if !r.synced.isEmpty { return r.synced.map(\.text) }
+        return r.plain.map { $0.components(separatedBy: "\n") }
+    }
+
+    /// dim the lyrics, bold the i-th line, center it
+    func highlightLyricsLine(_ i: Int) {
+        guard i >= 0, i < lyricLineCount(), let ts = lyricsText.textStorage,
+              let r = Self.lineRange(ts.string as NSString, line: i) else { return }
+        ts.setAttributes([.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.secondaryLabelColor],
+                         range: NSRange(location: 0, length: ts.length))
+        ts.addAttributes([.font: NSFont.systemFont(ofSize: 15, weight: .semibold),
+                          .foregroundColor: NSColor.labelColor], range: r)
+        scrollToCenter(lyricsText, r)
+    }
+
+    /// same for the translation pane (only its aligned lines, notes untouched)
+    func highlightTranslationLine(_ i: Int) {
+        guard aiMode == .translation, i >= 0, i < aiTransLines, let ts = aiAnswer.textStorage else { return }
+        let ns = ts.string as NSString
+        guard let r = Self.lineRange(ns, line: i),
+              let last = Self.lineRange(ns, line: aiTransLines - 1) else { return }
+        let aligned = NSRange(location: 0, length: NSMaxRange(last))
+        ts.addAttributes([.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor],
+                         range: aligned)
+        ts.addAttributes([.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                          .foregroundColor: NSColor.labelColor], range: r)
+        scrollToCenter(aiAnswer, r)
+    }
+
+    /// Claude's "N| line" answer → one translated line per lyric line
+    /// (+ LRC stamps when the lyrics are synced), then "---" and the notes.
+    /// nil = the answer didn't follow the format (kept as free text then)
+    static func alignTranslation(_ out: String, lines: [String], times: [Double]?) -> String? {
+        var tr = [String](repeating: "", count: lines.count)
+        var notes: [String] = []
+        var inNotes = false, hits = 0
+        for raw in out.components(separatedBy: "\n") {
+            let l = raw.trimmingCharacters(in: .whitespaces)
+            if inNotes { notes.append(raw); continue }
+            if l == "---" { inNotes = true; continue }
+            guard let bar = l.firstIndex(of: "|"), let n = Int(l[..<bar].trimmingCharacters(in: .whitespaces)),
+                  n >= 0, n < lines.count else { continue }
+            tr[n] = l[l.index(after: bar)...].trimmingCharacters(in: .whitespaces)
+            hits += 1
+        }
+        let want = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+        guard want > 0, Double(hits) >= Double(want) * 0.6 else { return nil }
+        let body = tr.enumerated().map { i, t -> String in
+            guard let times else { return t }
+            let m = Int(times[i]) / 60, sec = times[i] - Double(m * 60)
+            return String(format: "[%02d:%05.2f]", m, sec) + t
+        }.joined(separator: "\n")
+        let n = notes.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.isEmpty ? body : body + "\n---\n" + n
+    }
+
+    /// stored translation → display lines (LRC stamps stripped) + notes
+    static func splitTranslation(_ s: String) -> (lines: [String], notes: String) {
+        var lines = s.components(separatedBy: "\n")
+        var notes = ""
+        if let sep = lines.firstIndex(of: "---") {
+            notes = lines[(sep + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            lines = Array(lines[..<sep])
+        }
+        let stamp = try! NSRegularExpression(pattern: #"^\[\d+:\d+(?:[.:]\d+)?\]\s?"#)
+        lines = lines.map { l in
+            let ns = l as NSString
+            return stamp.stringByReplacingMatches(in: l, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        }
+        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        return (lines, notes)
     }
 
     // MARK: media keys
@@ -2244,4 +2408,23 @@ MainActor.assumeIsolated {
     let delegate = AppDelegate()   // strong ref: NSApp.delegate is weak
     app.delegate = delegate
     app.run()
+}
+
+// click on a line in the lyrics or in the translation → highlight + scroll the
+// matching line in both (paused or playing)
+extension AppDelegate: NSTextViewDelegate {
+    func textViewDidChangeSelection(_ n: Notification) {
+        guard let tv = n.object as? NSTextView,
+              let ev = NSApp.currentEvent?.type, ev == .leftMouseDown || ev == .leftMouseUp else { return }
+        let ns = tv.string as NSString
+        let i = Self.lineIndex(ns, at: tv.selectedRange().location)
+        if tv === lyricsText {
+            guard i < lyricLineCount() else { return }
+            highlightLyricsLine(i)
+            highlightTranslationLine(i)
+        } else if tv === aiAnswer, aiMode == .translation, i < aiTransLines {
+            highlightTranslationLine(i)
+            highlightLyricsLine(i)
+        }
+    }
 }

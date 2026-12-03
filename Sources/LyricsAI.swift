@@ -116,10 +116,33 @@ final class LyricsAI {
 
     /// interpretation / translation: a fresh one-off conversation each time
     /// (never mixes with the chat), several can run at once
-    func generate(_ kind: Kind, ctx: Context, progress: @escaping (String) -> Void) async throws -> String {
+    func generate(_ kind: Kind, ctx: Context, prompt: String? = nil,
+                  progress: @escaping (String) -> Void) async throws -> String {
         let block = await songBlock(ctx, progress: progress, songmeanings: kind == .interpretation)
-        return try await call(prompt: block + "\n\n" + Self.prompt(for: kind), resume: nil,
+        return try await call(prompt: block + "\n\n" + (prompt ?? Self.prompt(for: kind)), resume: nil,
                               progress: progress).text
+    }
+
+    /// line-by-line translation: the answer maps 1:1 onto the lyric lines
+    /// (so clicks/playback can highlight the matching line in both panes)
+    static func alignedTranslatePrompt(_ lines: [String]) -> String {
+        var numbered = ""
+        for (i, l) in lines.enumerated() where !l.trimmingCharacters(in: .whitespaces).isEmpty {
+            numbered += "\(i)| \(l)\n"
+        }
+        return """
+            Переклади текст цієї пісні українською — КОЖЕН пронумерований рядок окремо, \
+            точно за змістом, але природною мовою. Нічого не пропускай, не об'єднуй і не \
+            переставляй рядки, навіть якщо вони повторюються.
+            Формат відповіді — суворо, без вступу: для кожного рядка нижче `N| переклад` \
+            (N — той самий номер). Після всіх рядків — окремий рядок `---`, а під ним короткі \
+            примітки про ідіоми, сленг і гру слів (якщо їх немає — нічого після `---`). \
+            Якщо пісня вже українською — повтори рядки як є. Пропущені номери — це порожні \
+            рядки між строфами, про них нічого не пиши.
+
+            <numbered_lines>
+            \(numbered)</numbered_lines>
+            """
     }
 
     /// chat about the song; `history` = saved Q&A (fed back in when the

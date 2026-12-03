@@ -248,7 +248,6 @@ enum TagWriter {
     // PICTURE, PADDING…) and all unmanaged comments byte-identical
     static func writeLocalFlac(url: URL, values: TagValues) throws {
         let raw = [UInt8](try Data(contentsOf: url))
-        let (blocks, audioStart) = try flacBlocks(raw)
         let (vendor, old) = try flacComments(raw)
         let managed: Set<String> = ["ARTIST", "TITLE", "ALBUM", "DATE", "GENRE", "TRACKNUMBER",
                                     "LENGTH", "LYRICS", "UNSYNCEDLYRICS"]
@@ -263,6 +262,11 @@ enum TagWriter {
         add("ARTIST", values.artist); add("TITLE", values.title); add("ALBUM", values.album)
         add("DATE", values.year); add("GENRE", values.genre); add("TRACKNUMBER", values.trackNo)
         add("LENGTH", values.durationMs); add("LYRICS", values.lyrics)
+        try writeFlacComments(url: url, raw: raw, vendor: vendor, comments: comments)
+    }
+
+    static func writeFlacComments(url: URL, raw: [UInt8], vendor: [UInt8], comments: [String]) throws {
+        let (blocks, audioStart) = try flacBlocks(raw)
         func le(_ n: Int) -> [UInt8] { [UInt8(n & 0xff), UInt8(n >> 8 & 0xff), UInt8(n >> 16 & 0xff), UInt8(n >> 24 & 0xff)] }
         var vc = le(vendor.count) + vendor + le(comments.count)
         for c in comments { let cd = Array(c.utf8); vc += le(cd.count) + cd }
@@ -356,8 +360,12 @@ enum TagWriter {
         """
 
     private static func runPy(host: String, script: String, path: String, values: TagValues?) async throws -> String {
+        try await runPy(host: host, script: script, path: path, arg: values?.json)
+    }
+
+    private static func runPy(host: String, script: String, path: String, arg: String?) async throws -> String {
         let b64 = Data(script.utf8).base64EncodedString()
-        let vals = values.map { " " + Data($0.json.utf8).base64EncodedString() } ?? ""
+        let vals = arg.map { " " + Data($0.utf8).base64EncodedString() } ?? ""
         // unique temp file per call: concurrent read+write must not clobber each other
         let tmp = "/tmp/fbs_tag_\(UUID().uuidString.prefix(8)).py"
         return try await Ssh.run(host: host,
@@ -367,6 +375,127 @@ enum TagWriter {
 
     static func writeRemote(host: String, path: String, values: TagValues) async throws {
         let out = try await runPy(host: host, script: pyWriteScript, path: path, values: values)
+        guard out.contains("ok") else { throw TagWriterError.corrupted("сервер не підтвердив запис") }
+    }
+}
+
+// MARK: - AI interpretation stored in the file's tags
+// MP3: ID3 TXXX frame with description INTERPRETATION; FLAC: Vorbis comment
+// INTERPRETATION. Other formats aren't written (the local DB still has it).
+
+extension TagWriter {
+    static let interpKey = "INTERPRETATION"
+
+    static func supportsInterpretation(_ path: String) -> Bool {
+        ["mp3", "flac"].contains((path as NSString).pathExtension.lowercased())
+    }
+
+    private static func txxx(_ body: [UInt8]) -> (desc: String, value: String)? {
+        guard let enc = body.first else { return nil }
+        let rest = Array(body.dropFirst())
+        var i = 0
+        if enc == 1 || enc == 2 {
+            while i + 1 < rest.count, !(rest[i] == 0 && rest[i+1] == 0) { i += 2 }
+            let desc = decodeText([enc] + rest[0..<min(i, rest.count)])
+            i += 2
+            return (desc, i <= rest.count ? decodeText([enc] + rest[i...]) : "")
+        }
+        while i < rest.count, rest[i] != 0 { i += 1 }
+        let desc = decodeText([enc] + rest[0..<i])
+        i += 1
+        return (desc, i <= rest.count ? decodeText([enc] + rest[i...]) : "")
+    }
+
+    static func readInterpretationLocal(url: URL) throws -> String {
+        let b = [UInt8](try Data(contentsOf: url))
+        if url.pathExtension.lowercased() == "flac" {
+            let c = try flacComments(b).comments
+            return c.first { $0.uppercased().hasPrefix(interpKey + "=") }
+                .map { String($0.dropFirst(interpKey.count + 1)) } ?? ""
+        }
+        for f in parseID3(b).frames where f.id == "TXXX" {
+            if let t = txxx(f.body), t.desc.uppercased() == interpKey { return t.value }
+        }
+        return ""
+    }
+
+    /// replace only the interpretation; every other frame/comment stays as is
+    static func writeInterpretationLocal(url: URL, text: String) throws {
+        let raw = [UInt8](try Data(contentsOf: url))
+        if url.pathExtension.lowercased() == "flac" {
+            let (vendor, old) = try flacComments(raw)
+            var comments = old.filter { !$0.uppercased().hasPrefix(interpKey + "=") }
+            if !text.isEmpty { comments.append("\(interpKey)=\(text)") }
+            try writeFlacComments(url: url, raw: raw, vendor: vendor, comments: comments)
+            return
+        }
+        let parsed = parseID3(raw)
+        var frames: [UInt8] = []
+        for f in parsed.frames {
+            if f.id == "TXXX", let t = txxx(f.body), t.desc.uppercased() == interpKey { continue }
+            frames += frame(f.id, f.body)
+        }
+        if !text.isEmpty {
+            frames += frame("TXXX", [0x01] + u16(interpKey) + [0, 0] + u16(text))
+        }
+        frames += [UInt8](repeating: 0, count: 1024)
+        var audio = Array(raw[parsed.audioStart...])
+        if audio.count > 128, audio[audio.count - 128] == 0x54, audio[audio.count - 127] == 0x41,
+           audio[audio.count - 126] == 0x47 { audio.removeLast(128) }
+        // ID3v1 trailer is dropped exactly like the editor does (v2 carries the data)
+        let tag = Array("ID3".utf8) + [3, 0, 0] + synchsafe(frames.count) + frames
+        try replaceAtomically(url, with: Data(tag + audio))
+    }
+
+    static let pyInterpScript = """
+        import base64, json, sys
+        p = sys.argv[1]
+        write = len(sys.argv) > 2
+        text = json.loads(base64.b64decode(sys.argv[2]).decode())['text'] if write else ''
+        K = 'INTERPRETATION'
+        if p.lower().endswith('.flac'):
+            from mutagen.flac import FLAC
+            audio = FLAC(p)
+            if not write:
+                v = (audio.tags or {}).get(K)
+                print(json.dumps({'text': v[0] if v else ''}, ensure_ascii=False)); sys.exit(0)
+            if audio.tags is None: audio.add_tags()
+            if K in audio.tags: del audio.tags[K]
+            if text: audio.tags[K] = [text]
+            audio.save()
+        else:
+            from mutagen.id3 import ID3, ID3NoHeaderError, TXXX
+            try:
+                t = ID3(p)
+            except ID3NoHeaderError:
+                if not write:
+                    print(json.dumps({'text': ''})); sys.exit(0)
+                t = ID3()
+            if not write:
+                f = t.get('TXXX:' + K)
+                print(json.dumps({'text': str(f.text[0]) if f is not None and f.text else ''},
+                                 ensure_ascii=False)); sys.exit(0)
+            t.delall('TXXX:' + K)
+            if text: t.add(TXXX(encoding=1, desc=K, text=[text]))
+            if t.version < (2, 4, 0):
+                t.update_to_v23(); t.save(p, v2_version=3)
+            else:
+                t.save(p)
+        print('ok')
+        """
+
+    static func readInterpretationRemote(host: String, path: String) async throws -> String {
+        let out = try await runPy(host: host, script: pyInterpScript, path: path, arg: nil)
+        guard let line = out.split(separator: "\n").last,
+              let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+        else { throw TagWriterError.corrupted("не вдалося прочитати тлумачення: \(out.prefix(200))") }
+        return obj["text"] as? String ?? ""
+    }
+
+    static func writeInterpretationRemote(host: String, path: String, text: String) async throws {
+        let j = try JSONSerialization.data(withJSONObject: ["text": text])
+        let out = try await runPy(host: host, script: pyInterpScript, path: path,
+                                  arg: String(decoding: j, as: UTF8.self))
         guard out.contains("ok") else { throw TagWriterError.corrupted("сервер не підтвердив запис") }
     }
 }

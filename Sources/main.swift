@@ -855,6 +855,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         // wait for real data: scan start fires onUpdated with an empty list
         guard !sessionRestored, !filtered.isEmpty else { return }
         sessionRestored = true
+        flushInterpretations()
         restoreQueue()
         let c = Config.shared
         // folder filter that was active
@@ -1387,6 +1388,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         currentLyrics = nil
         lyricsText.string = Config.shared.lyricsEnabled ? "…" : ""
         lyricsHeader.stringValue = t.artist.isEmpty ? t.title : "\(t.artist) — \(t.title)"
+        showInterpretation(artist: t.artist, title: t.title, track: t)
+        flushInterpretations()   // the previous track is free now → write its tag
         guard !t.artist.isEmpty else { return }
         let dur = player.duration > 0 ? player.duration : t.duration
         Task {
@@ -1465,21 +1468,110 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         guard !LyricsAI.shared.busy else { aiStatus.stringValue = "зачекай, AI ще відповідає…"; return }
         let ctx = aiContext()
         guard !ctx.title.isEmpty else { aiStatus.stringValue = "спершу ввімкни трек"; return }
+        // the file to tag: only when the pane talks about the playing track itself
+        // (not a song typed into the header)
+        let t = currentTrack()
+        let path = t.map { $0.artist == ctx.artist && $0.title == ctx.title ? trackKey($0) : "" } ?? ""
+        let isInterp = q == LyricsAI.interpretPrompt
         aiAnswerScroll.isHidden = false
         aiAppend("\n▸ \(shown)\n", bold: true)
         aiFindButton.isEnabled = false
         Task { @MainActor in
+            defer { aiFindButton.isEnabled = true }
             do {
                 let a = try await LyricsAI.shared.ask(q, ctx: ctx) { [weak self] p in
-                    self?.aiStatus.stringValue = p
+                    guard let self, self.aiContext().key == ctx.key else { return }
+                    self.aiStatus.stringValue = p
                 }
+                if isInterp {
+                    LyricsCache.shared.setInterpretation(artist: ctx.artist, title: ctx.title,
+                                                         path: path, text: a, tagged: 0)
+                    flushInterpretations()
+                }
+                // the song changed meanwhile → its pane shows its own interpretation
+                guard aiContext().key == ctx.key else { return }
                 aiAppend(a + "\n", bold: false)
                 aiStatus.stringValue = ""
             } catch {
+                guard aiContext().key == ctx.key else { return }
                 aiAppend("✗ \(error.localizedDescription)\n", bold: false)
                 aiStatus.stringValue = ""
             }
-            aiFindButton.isEnabled = true
+        }
+    }
+
+    // MARK: stored interpretations (lyrics.db + file tag TXXX/INTERPRETATION)
+
+    var interpSeq = 0
+    var interpFlushing = false
+
+    /// new song in the lyrics pane: drop the old conversation, show this song's
+    /// saved interpretation (local DB first, then the file's own tag)
+    func showInterpretation(artist: String, title: String, track: Track?) {
+        interpSeq += 1
+        let seq = interpSeq
+        LyricsAI.shared.reset()
+        aiAnswer.string = ""
+        aiStatus.stringValue = ""
+        aiAnswerScroll.isHidden = true
+        if let s = LyricsCache.shared.interpretation(artist: artist, title: title) {
+            showSavedInterpretation(s)
+            return
+        }
+        guard let t = track, !artist.isEmpty, Config.shared.lyricsEnabled,
+              TagWriter.supportsInterpretation(trackKey(t)) else { return }
+        let key = trackKey(t)
+        Task { @MainActor in
+            var text = ""
+            if t.isRemote, let rp = t.remotePath, let host = remoteHost(for: rp) {
+                text = (try? await TagWriter.readInterpretationRemote(host: host, path: rp)) ?? ""
+            } else if !t.isRemote {
+                let url = t.url
+                text = (try? await Task.detached { try TagWriter.readInterpretationLocal(url: url) }.value) ?? ""
+            }
+            let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty else { return }
+            LyricsCache.shared.setInterpretation(artist: artist, title: title, path: key, text: s, tagged: 1)
+            guard seq == interpSeq, aiAnswer.string.isEmpty else { return }
+            showSavedInterpretation(s)
+        }
+    }
+
+    func showSavedInterpretation(_ s: String) {
+        aiAnswerScroll.isHidden = false
+        aiAppend("▸ 💡 тлумачення (збережене)\n", bold: true)
+        aiAppend(s + "\n", bold: false)
+        aiAnswer.scrollToBeginningOfDocument(nil)
+    }
+
+    /// copy new interpretations into their files' tags — never the file that is
+    /// playing right now (rewriting it mid-stream would break playback)
+    func flushInterpretations() {
+        guard !interpFlushing, !lib.tracks.isEmpty else { return }
+        let pending = LyricsCache.shared.untaggedInterpretations()
+        guard !pending.isEmpty else { return }
+        interpFlushing = true
+        Task { @MainActor in
+            defer { interpFlushing = false }
+            for p in pending where p.path != currentPlayingKey {
+                guard TagWriter.supportsInterpretation(p.path) else {
+                    LyricsCache.shared.markInterpretation(artist: p.artist, title: p.title, tagged: 2)
+                    continue
+                }
+                guard let t = lib.tracks.first(where: { trackKey($0) == p.path }) else { continue }
+                do {
+                    if t.isRemote, let rp = t.remotePath, let host = remoteHost(for: rp) {
+                        try await TagWriter.writeInterpretationRemote(host: host, path: rp, text: p.text)
+                    } else if !t.isRemote {
+                        let url = t.url, text = p.text
+                        try await Task.detached { try TagWriter.writeInterpretationLocal(url: url, text: text) }.value
+                    } else { continue }
+                    LyricsCache.shared.markInterpretation(artist: p.artist, title: p.title, tagged: 1)
+                    print("interpretation → tag: \(p.path)")
+                } catch {
+                    print("interpretation tag write failed: \(p.path): \(error.localizedDescription)")
+                }
+            }
         }
     }
 
@@ -1519,6 +1611,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let b = parts.count > 1
             ? parts.dropFirst().joined(separator: " - ").trimmingCharacters(in: .whitespaces) : ""
         guard !a.isEmpty, !b.isEmpty else { return }
+        showInterpretation(artist: a, title: b, track: nil)
         lyricsReqSeq += 1
         let seq = lyricsReqSeq
         currentLyrics = nil

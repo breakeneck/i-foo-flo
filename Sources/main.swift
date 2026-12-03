@@ -508,7 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiBox.spacing = 4
         aiScroll.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
         aiActionRow.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
-        aiActionRow.setContentHuggingPriority(.required, for: .vertical)
+        aiActionRow.setHuggingPriority(.required, for: .vertical)
         aiBox.isHidden = true
         self.aiBox = aiBox
         let minBox = aiBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 80)
@@ -527,7 +527,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         }
         aiSplit.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
         aiSplit.setHoldingPriority(NSLayoutConstraint.Priority(270), forSubviewAt: 1)
-        aiSplit.setContentHuggingPriority(.defaultLow, for: .vertical)
         aiSplit.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         NotificationCenter.default.addObserver(self, selector: #selector(aiSplitResized),
             name: NSSplitView.didResizeSubviewsNotification, object: aiSplit)
@@ -561,7 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             v.widthAnchor.constraint(equalTo: lyricsPane.widthAnchor).isActive = true
         }
         aiStatus.setContentHuggingPriority(.required, for: .vertical)
-        aiModeRow.setContentHuggingPriority(.required, for: .vertical)
+        aiModeRow.setHuggingPriority(.required, for: .vertical)   // NSStackView: not *content* hugging
         lyricsPane.orientation = .vertical
         lyricsPane.alignment = .leading
         lyricsPane.spacing = 4
@@ -569,6 +568,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         // (default gravity areas left it at its fitting size → the divider
         // resized the whole block instead of moving between lyrics and AI)
         lyricsPane.distribution = .fill
+        // a .fill stack hugs its content at 250 — it must not pull the whole
+        // column shorter (that stretched the "Грає" row instead)
+        lyricsPane.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        aiSplit.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         lyricsHeader.widthAnchor.constraint(equalTo: lyricsPane.widthAnchor).isActive = true
         let minLyrH = lscroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 60)
         minLyrH.priority = NSLayoutConstraint.Priority(999)
@@ -669,6 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         content.addSubview(volStack)
         nowStack.orientation = .horizontal
         nowStack.translatesAutoresizingMaskIntoConstraints = false
+        nowStack.setHuggingPriority(.required, for: .vertical)   // one text line, never stretched
         content.addSubview(nowStack)
 
         NSLayoutConstraint.activate([
@@ -1558,10 +1562,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         if mode == .chat { window.makeFirstResponder(aiInput) }
     }
 
-    func placeAISplit() {
+    func placeAISplit(attempt: Int = 0) {
         DispatchQueue.main.async { [self] in
             let H = aiSplit.bounds.height
-            guard aiMode != nil, H > 0 else { return }
+            guard aiMode != nil, lyricsVisible else { return }
+            // before the first real layout the split is tiny — try again shortly
+            guard H > 200 else {
+                if attempt < 20 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.placeAISplit(attempt: attempt + 1) }
+                }
+                return
+            }
             let h = min(max(Config.shared.aiPanelHeight, 80), H - 60 - aiSplit.dividerThickness)
             aiPlacing = true
             aiSplit.setPosition(H - h - aiSplit.dividerThickness, ofDividerAt: 0)
@@ -1570,8 +1581,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     @objc func aiSplitResized(_ n: Notification) {
-        guard !aiPlacing, aiMode != nil, !aiBox.isHidden, lyricsVisible,
-              aiSplit.bounds.height > 0, aiBox.frame.height >= 80 else { return }
+        // only a real drag by the user is remembered (never layout passes)
+        let ev = NSApp.currentEvent?.type
+        guard !aiPlacing, ev == .leftMouseDragged || ev == .leftMouseUp,
+              aiMode != nil, !aiBox.isHidden, lyricsVisible,
+              aiSplit.bounds.height > 200, aiBox.frame.height >= 80 else { return }
         Config.shared.aiPanelHeight = Double(aiBox.frame.height)
     }
 

@@ -508,7 +508,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiBox.spacing = 4
         aiScroll.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
         aiActionRow.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
-        aiScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         aiActionRow.setContentHuggingPriority(.required, for: .vertical)
         aiBox.isHidden = true
         self.aiBox = aiBox
@@ -522,7 +521,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiSplit.addArrangedSubview(lscroll)
         aiSplit.addArrangedSubview(aiBox)
         // the lyrics absorb resizes, the AI panel keeps its height
-        aiSplit.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 0)
+        // holding must beat the panes' hugging, or layout snaps the divider back
+        for v in [lscroll, aiBox, aiScroll] as [NSView] {
+            v.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        }
+        aiSplit.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
         aiSplit.setHoldingPriority(NSLayoutConstraint.Priority(270), forSubviewAt: 1)
         aiSplit.setContentHuggingPriority(.defaultLow, for: .vertical)
         aiSplit.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
@@ -562,11 +565,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         lyricsPane.orientation = .vertical
         lyricsPane.alignment = .leading
         lyricsPane.spacing = 4
+        // .fill: the splitter takes ALL the height left by header/status/buttons
+        // (default gravity areas left it at its fitting size → the divider
+        // resized the whole block instead of moving between lyrics and AI)
+        lyricsPane.distribution = .fill
         lyricsHeader.widthAnchor.constraint(equalTo: lyricsPane.widthAnchor).isActive = true
         let minLyrH = lscroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 60)
         minLyrH.priority = NSLayoutConstraint.Priority(999)
         minLyrH.isActive = true
-        lscroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         lyricsHeader.setContentHuggingPriority(.required, for: .vertical)
         lyricsSplit.addArrangedSubview(lyricsPane)
         // dragging one divider must not shove the other panes around:

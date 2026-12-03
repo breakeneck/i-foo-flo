@@ -34,17 +34,22 @@ final class LyricsCache {
             cached_at REAL DEFAULT 0,
             PRIMARY KEY(artist, title));
         """, nil, nil, nil)
-        // AI interpretations: kept forever; `tagged` = 1 once copied into the
-        // file's tags (0 = still to write, 2 = format can't hold it)
+        // AI notes (interpretation / translation / chat history): kept forever;
+        // `tagged` = 1 once copied into the file's tags (0 = still to write,
+        // 2 = format can't hold it)
         sqlite3_exec(db, """
-        CREATE TABLE IF NOT EXISTS interpretations(
+        CREATE TABLE IF NOT EXISTS ai_notes(
+            kind   TEXT NOT NULL,
             artist TEXT NOT NULL COLLATE NOCASE,
             title  TEXT NOT NULL COLLATE NOCASE,
             path   TEXT DEFAULT '',
             text   TEXT NOT NULL,
             created_at REAL DEFAULT 0,
             tagged INTEGER DEFAULT 0,
-            PRIMARY KEY(artist, title));
+            PRIMARY KEY(kind, artist, title));
+        INSERT OR IGNORE INTO ai_notes(kind,artist,title,path,text,created_at,tagged)
+            SELECT 'interpretation',artist,title,path,text,created_at,tagged
+            FROM interpretations WHERE 1;
         """, nil, nil, nil)
         if crc != SQLITE_OK {
             print("lyrics cache: CREATE FAILED rc=\(crc) err=\(String(cString: sqlite3_errmsg(db)))")
@@ -91,60 +96,62 @@ final class LyricsCache {
         sqlite3_step(stmt)
     }
 
-    // MARK: interpretations
+    // MARK: AI notes
 
     private func bindText(_ stmt: OpaquePointer?, _ i: Int32, _ s: String) {
         sqlite3_bind_text(stmt, i, s, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
     }
 
-    func interpretation(artist: String, title: String) -> String? {
+    /// nil = never saved for this song; "" = saved as empty (e.g. cleared chat)
+    func note(_ kind: String, artist: String, title: String) -> String? {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "SELECT text FROM interpretations WHERE artist=? AND title=?",
+        guard sqlite3_prepare_v2(db, "SELECT text FROM ai_notes WHERE kind=? AND artist=? AND title=?",
                                  -1, &stmt, nil) == SQLITE_OK else { return nil }
-        bindText(stmt, 1, artist); bindText(stmt, 2, title)
+        bindText(stmt, 1, kind); bindText(stmt, 2, artist); bindText(stmt, 3, title)
         guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-        let t = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
-        return t.isEmpty ? nil : t
+        return sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
     }
 
-    func setInterpretation(artist: String, title: String, path: String, text: String, tagged: Int) {
+    func setNote(_ kind: String, artist: String, title: String, path: String, text: String, tagged: Int) {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, """
-            INSERT OR REPLACE INTO interpretations(artist,title,path,text,created_at,tagged)
-            VALUES(?,?,?,?,?,?)
+            INSERT OR REPLACE INTO ai_notes(kind,artist,title,path,text,created_at,tagged)
+            VALUES(?,?,?,?,?,?,?)
             """, -1, &stmt, nil) == SQLITE_OK else { return }
-        bindText(stmt, 1, artist); bindText(stmt, 2, title); bindText(stmt, 3, path); bindText(stmt, 4, text)
-        sqlite3_bind_double(stmt, 5, Date().timeIntervalSince1970)
-        sqlite3_bind_int(stmt, 6, Int32(tagged))
+        bindText(stmt, 1, kind); bindText(stmt, 2, artist); bindText(stmt, 3, title)
+        bindText(stmt, 4, path); bindText(stmt, 5, text)
+        sqlite3_bind_double(stmt, 6, Date().timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 7, Int32(tagged))
         sqlite3_step(stmt)
     }
 
-    struct PendingInterp { var artist: String; var title: String; var path: String; var text: String }
+    struct PendingNote { var kind: String; var artist: String; var title: String; var path: String; var text: String }
 
-    /// interpretations not yet copied into their file's tags
-    func untaggedInterpretations() -> [PendingInterp] {
+    /// notes not yet copied into their file's tags
+    func untaggedNotes() -> [PendingNote] {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, """
-            SELECT artist,title,path,text FROM interpretations WHERE tagged=0 AND path!=''
+            SELECT kind,artist,title,path,text FROM ai_notes WHERE tagged=0 AND path!=''
             """, -1, &stmt, nil) == SQLITE_OK else { return [] }
-        var out: [PendingInterp] = []
+        var out: [PendingNote] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             func c(_ i: Int32) -> String { sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? "" }
-            out.append(PendingInterp(artist: c(0), title: c(1), path: c(2), text: c(3)))
+            out.append(PendingNote(kind: c(0), artist: c(1), title: c(2), path: c(3), text: c(4)))
         }
         return out
     }
 
-    func markInterpretation(artist: String, title: String, tagged: Int) {
+    /// `text` guards against a newer note saved while the tag was being written
+    func markNote(_ kind: String, artist: String, title: String, text: String, tagged: Int) {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "UPDATE interpretations SET tagged=? WHERE artist=? AND title=?",
+        guard sqlite3_prepare_v2(db, "UPDATE ai_notes SET tagged=? WHERE kind=? AND artist=? AND title=? AND text=?",
                                  -1, &stmt, nil) == SQLITE_OK else { return }
         sqlite3_bind_int(stmt, 1, Int32(tagged))
-        bindText(stmt, 2, artist); bindText(stmt, 3, title)
+        bindText(stmt, 2, kind); bindText(stmt, 3, artist); bindText(stmt, 4, title); bindText(stmt, 5, text)
         sqlite3_step(stmt)
     }
 }

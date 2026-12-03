@@ -155,14 +155,14 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         kLabel.font = .systemFont(ofSize: 11)
         aiPathField = NSTextField(string: Config.shared.aiClaudePath)
         aiPathField.placeholderString = LyricsAI.cliPath() ?? "не знайдено — вкажи шлях"
-        let mLabel = NSTextField(labelWithString: "Модель (порожньо = як у Claude Code):")
+        let mLabel = NSTextField(labelWithString: "Модель (порожньо = sonnet):")
         mLabel.font = .systemFont(ofSize: 11)
         aiModelField = NSTextField(string: Config.shared.aiModel)
-        aiModelField.placeholderString = "напр. sonnet / opus"
+        aiModelField.placeholderString = "sonnet (за замовчуванням) / opus / haiku"
         let aiHint = NSTextField(wrappingLabelWithString:
-            "AI працює через твій встановлений Claude Code — ключі не потрібні. Під панеллю текстів: "
-            + "поле для питань і кнопка «💡 Тлумачення» (бере тлумачення й коментарі з songmeanings.com "
-            + "і шукає у вебі).")
+            "AI працює через твій встановлений Claude Code — ключі не потрібні. Під текстом пісні: "
+            + "💡 Тлумачення (songmeanings.com + веб), 🌐 Переклад і 💬 Питання. Усе зберігається "
+            + "в базі й у тегах файлу (INTERPRETATION / TRANSLATION / AI_CHAT), Claude вдруге не запускається.")
         aiHint.font = .systemFont(ofSize: 11)
         aiHint.textColor = .secondaryLabelColor
         let aiSave = NSButton(title: "Зберегти", target: self, action: #selector(saveAI))

@@ -61,15 +61,20 @@ final class Config {
         get { d.string(forKey: "cfg.ai_claude_path") ?? "" }
         set { d.set(newValue, forKey: "cfg.ai_claude_path") }
     }
-    /// model override for `claude --model` (empty = Claude Code's own default)
+    /// model for `claude --model` (empty = sonnet)
     var aiModel: String {
-        get { d.string(forKey: "cfg.ai_model") ?? "" }
+        get { let m = d.string(forKey: "cfg.ai_model") ?? ""; return m.isEmpty ? "sonnet" : m }
         set { d.set(newValue, forKey: "cfg.ai_model") }
     }
-    /// interpretation pane toggled on (💡) — new songs show their saved one
-    var aiInterpVisible: Bool {
-        get { d.object(forKey: "cfg.ai_interp_visible") as? Bool ?? true }
-        set { d.set(newValue, forKey: "cfg.ai_interp_visible") }
+    /// open AI panel under the lyrics: "interpretation" | "translation" | "chat" | "" (closed)
+    var aiMode: String {
+        get { d.string(forKey: "cfg.ai_mode") ?? "" }
+        set { d.set(newValue, forKey: "cfg.ai_mode") }
+    }
+    /// height of the AI panel (splitter under the lyrics)
+    var aiPanelHeight: Double {
+        get { d.object(forKey: "cfg.ai_panel_h") as? Double ?? 240 }
+        set { d.set(newValue, forKey: "cfg.ai_panel_h") }
     }
     var lyricsEnabled: Bool {
         get { d.object(forKey: "cfg.lyrics_enabled") as? Bool ?? false }

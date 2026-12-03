@@ -64,7 +64,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var aiAnswer: NSTextView!
     var aiAnswerScroll: NSScrollView!
     var aiStatus: NSTextField!
-    var aiFindButton: NSButton!
+    var aiModeButtons: [NSButton] = []      // 💡 / 🌐 / 💬, index = Kind.allCases
+    var aiGenButton: NSButton!
+    var aiClearButton: NSButton!
+    var aiSplit: NSSplitView!
+    var aiBox: NSStackView!
+    var aiBoxMinHeight: NSLayoutConstraint?
     var lyricsSplit: NSSplitView!
     var outline: NSOutlineView!
     var treeRoots: [FolderNode] = []
@@ -124,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         orderPopup.selectItem(at: Config.shared.stopAfterMode == "always" ? 2
                              : (Config.shared.shuffle ? 1 : 0))
         setLyricsVisible(Config.shared.lyricsEnabled)
+        applyAIMode()
         DispatchQueue.main.async { self.restoreSplitDividers() }
         updateSshStatus()
         isReady = true
@@ -277,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         if visible, currentTrack() != nil, currentLyrics == nil {
             if let t = currentTrack() { startLyrics(for: t) }
         }
+        if visible, aiMode != nil { placeAISplit() }
     }
 
     // MARK: SSH status
@@ -462,7 +469,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         search.setContentHuggingPriority(.required, for: .vertical)
         lyricsSplit.addArrangedSubview(playlistPane)
         // lyrics pane: editable target header on top, text below
-        // AI box under the lyrics: answers (hidden until first use) + question row
+        // AI panel under the lyrics (own splitter): 💡 interpretation / 🌐 translation /
+        // 💬 questions. Mode buttons sit at the bottom and toggle the panel.
         aiAnswer = NSTextView()
         aiAnswer.isEditable = false
         aiAnswer.isSelectable = true
@@ -473,52 +481,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiScroll.documentView = aiAnswer
         aiScroll.hasVerticalScroller = true
         aiScroll.borderType = .lineBorder
-        aiScroll.isHidden = true
         aiAnswerScroll = aiScroll
         aiInput = NSTextField(string: "")
-        aiInput.placeholderString = "Спитати AI про текст… (⏎)"
+        aiInput.placeholderString = "Питання про пісню… (⏎)"
         aiInput.font = .systemFont(ofSize: 12)
         aiInput.target = self
         aiInput.action = #selector(aiAsk)
         aiInput.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        aiFindButton = NSButton(title: "💡 Тлумачення", target: self, action: #selector(aiInterpret))
-        aiFindButton.bezelStyle = .rounded
-        aiFindButton.controlSize = .small
-        aiFindButton.setButtonType(.pushOnPushOff)
-        aiFindButton.toolTip = "Показати / сховати тлумачення пісні (songmeanings + веб).\n⌥-клік — згенерувати заново"
-        let aiClear = NSButton(title: "✕", target: self, action: #selector(aiClear))
-        aiClear.bezelStyle = .rounded
-        aiClear.controlSize = .small
-        aiClear.toolTip = "Почати розмову з AI заново"
+        aiGenButton = NSButton(title: "✨ Згенерувати", target: self, action: #selector(aiGenClicked))
+        aiGenButton.bezelStyle = .rounded
+        aiGenButton.controlSize = .small
+        aiGenButton.toolTip = "Запустити Claude для цієї пісні (результат збережеться в тег)"
+        aiClearButton = NSButton(title: "✕", target: self, action: #selector(aiClearChat))
+        aiClearButton.bezelStyle = .rounded
+        aiClearButton.controlSize = .small
+        aiClearButton.toolTip = "Стерти історію питань до цієї пісні (і з тегу)"
+        let aiActionRow = NSStackView(views: [aiInput, aiGenButton, aiClearButton])
+        aiActionRow.spacing = 4
+        aiActionRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        for v in [aiInput, aiGenButton, aiClearButton] as [NSView] {
+            v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        let aiBox = NSStackView(views: [aiScroll, aiActionRow])
+        aiBox.orientation = .vertical
+        aiBox.alignment = .leading
+        aiBox.spacing = 4
+        aiScroll.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
+        aiActionRow.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
+        aiScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
+        aiActionRow.setContentHuggingPriority(.required, for: .vertical)
+        aiBox.isHidden = true
+        self.aiBox = aiBox
+        let minBox = aiBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 80)
+        minBox.priority = NSLayoutConstraint.Priority(999)
+        aiBoxMinHeight = minBox
+
+        aiSplit = NSSplitView()
+        aiSplit.isVertical = false
+        aiSplit.dividerStyle = .thin
+        aiSplit.addArrangedSubview(lscroll)
+        aiSplit.addArrangedSubview(aiBox)
+        // the lyrics absorb resizes, the AI panel keeps its height
+        aiSplit.setHoldingPriority(NSLayoutConstraint.Priority(250), forSubviewAt: 0)
+        aiSplit.setHoldingPriority(NSLayoutConstraint.Priority(270), forSubviewAt: 1)
+        aiSplit.setContentHuggingPriority(.defaultLow, for: .vertical)
+        aiSplit.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        NotificationCenter.default.addObserver(self, selector: #selector(aiSplitResized),
+            name: NSSplitView.didResizeSubviewsNotification, object: aiSplit)
+
         aiStatus = NSTextField(labelWithString: "")
         aiStatus.font = .systemFont(ofSize: 10)
         aiStatus.textColor = .secondaryLabelColor
         aiStatus.lineBreakMode = .byTruncatingTail
         aiStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let aiRow = NSStackView(views: [aiInput, aiFindButton, aiClear])
-        aiRow.spacing = 4
-        // the AI row must never dictate the lyrics pane's minimum width —
-        // otherwise dragging the splitter fights it and the panes jump
-        aiRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        for v in [aiInput, aiFindButton, aiClear] as [NSView] {
-            v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let modeTitles = ["💡 Тлумачення", "🌐 Переклад", "💬 Питання"]
+        let modeTips = ["Тлумачення пісні (songmeanings + веб). Ще раз — сховати",
+                        "Переклад тексту українською. Ще раз — сховати",
+                        "Питання про пісню, історія зберігається. Ще раз — сховати"]
+        for (i, t) in modeTitles.enumerated() {
+            let b = NSButton(title: t, target: self, action: #selector(aiModeClicked(_:)))
+            b.bezelStyle = .rounded
+            b.controlSize = .small
+            b.setButtonType(.pushOnPushOff)
+            b.tag = i
+            b.toolTip = modeTips[i]
+            b.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            aiModeButtons.append(b)
         }
+        let aiModeRow = NSStackView(views: aiModeButtons)
+        aiModeRow.spacing = 4
+        aiModeRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
 
-        let lyricsPane = NSStackView(views: [lyricsHeader, lscroll, aiScroll, aiStatus, aiRow])
+        let lyricsPane = NSStackView(views: [lyricsHeader, aiSplit, aiStatus, aiModeRow])
         self.lyricsPane = lyricsPane
-        for v in [aiScroll, aiStatus, aiRow] as [NSView] {
+        for v in [aiSplit, aiStatus, aiModeRow] as [NSView] {
             v.widthAnchor.constraint(equalTo: lyricsPane.widthAnchor).isActive = true
-            v.setContentHuggingPriority(.required, for: .vertical)
         }
-        aiScroll.heightAnchor.constraint(equalToConstant: 220).isActive = true
+        aiStatus.setContentHuggingPriority(.required, for: .vertical)
+        aiModeRow.setContentHuggingPriority(.required, for: .vertical)
         lyricsPane.orientation = .vertical
         lyricsPane.alignment = .leading
         lyricsPane.spacing = 4
         lyricsHeader.widthAnchor.constraint(equalTo: lyricsPane.widthAnchor).isActive = true
-        lscroll.widthAnchor.constraint(equalTo: lyricsPane.widthAnchor).isActive = true
-        lscroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+        let minLyrH = lscroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 60)
+        minLyrH.priority = NSLayoutConstraint.Priority(999)
+        minLyrH.isActive = true
         lscroll.setContentHuggingPriority(.defaultLow, for: .vertical)
-        lscroll.setContentCompressionResistancePriority(.required, for: .vertical)
         lyricsHeader.setContentHuggingPriority(.required, for: .vertical)
         lyricsSplit.addArrangedSubview(lyricsPane)
         // dragging one divider must not shove the other panes around:
@@ -856,7 +904,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         // wait for real data: scan start fires onUpdated with an empty list
         guard !sessionRestored, !filtered.isEmpty else { return }
         sessionRestored = true
-        flushInterpretations()
+        flushAINotes()
         restoreQueue()
         let c = Config.shared
         // folder filter that was active
@@ -1389,8 +1437,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         currentLyrics = nil
         lyricsText.string = Config.shared.lyricsEnabled ? "…" : ""
         lyricsHeader.stringValue = t.artist.isEmpty ? t.title : "\(t.artist) — \(t.title)"
-        showInterpretation(artist: t.artist, title: t.title, track: t)
-        flushInterpretations()   // the previous track is free now → write its tag
+        aiSongChanged(artist: t.artist, title: t.title, track: t)
+        flushAINotes()   // the previous track is free now → write its tags
         guard !t.artist.isEmpty else { return }
         let dur = player.duration > 0 ? player.duration : t.duration
         Task {
@@ -1431,169 +1479,281 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         return nil
     }
 
-    // MARK: AI about lyrics
+    // MARK: AI panel (💡 interpretation / 🌐 translation / 💬 questions)
+    // Every result is saved (lyrics.db + the file's tag) and shown again from
+    // there — Claude runs only when there's nothing saved for this song.
+
+    struct AISong {
+        var artist: String, title: String
+        var path: String          // file to tag ("" = song typed into the header)
+        var track: Track?
+        var key: String { (artist + "|" + title).lowercased() }
+    }
+    var aiSong: AISong?
+    var aiNotes: [LyricsAI.Kind: String] = [:]     // saved notes of aiSong
+    var aiRunning: Set<String> = []                 // "kind|songkey" being generated
+    var aiChatPending: String?                      // question waiting for its answer
+    var aiTagTask: (key: String, task: Task<Void, Never>)?
+    var aiFlushing = false
+    var aiPlacing = false
+
+    var aiMode: LyricsAI.Kind? {
+        get { LyricsAI.Kind(rawValue: Config.shared.aiMode) }
+        set { Config.shared.aiMode = newValue?.rawValue ?? "" }
+    }
 
     func aiContext() -> LyricsAI.Context {
-        let t = currentTrack()
-        let header = lyricsHeader.stringValue
-        var artist = t?.artist ?? "", title = t?.title ?? ""
-        // header was edited to another song → talk about that one
-        let parts = header.components(separatedBy: " — ")
-        if parts.count >= 2, header != "\(artist) — \(title)" {
-            artist = parts[0]; title = parts.dropFirst().joined(separator: " — ")
-        }
         var lyr = lyricsText.string
         if let r = lyr.range(of: "\n\n— ", options: .backwards) { lyr = String(lyr[..<r.lowerBound]) }
         if lyr == "— нічого не знайшов —" || lyr == "…" { lyr = "" }
-        let key = (t.map(trackKey) ?? "") + "|" + header
-        return LyricsAI.Context(key: key, artist: artist, title: title, album: t?.album ?? "", lyrics: lyr)
+        return LyricsAI.Context(key: aiSong?.key ?? "", artist: aiSong?.artist ?? "",
+                                title: aiSong?.title ?? "", album: aiSong?.track?.album ?? "", lyrics: lyr)
+    }
+
+    /// the lyrics pane switched to another song: show only that song's notes
+    func aiSongChanged(artist: String, title: String, track: Track?) {
+        let song = AISong(artist: artist, title: title, path: track.map(trackKey) ?? "", track: track)
+        guard song.key != aiSong?.key || song.path != aiSong?.path else { return }
+        aiSong = song
+        aiNotes = [:]
+        aiChatPending = nil
+        for k in LyricsAI.Kind.allCases {
+            if let n = LyricsCache.shared.note(k.rawValue, artist: artist, title: title) { aiNotes[k] = n }
+        }
+        LyricsAI.shared.reset()
+        aiStatus.stringValue = ""
+        renderAI()
+        // panel open → pick up notes from the file's tag (never runs Claude by itself)
+        if let m = aiMode { ensureNote(m, generate: false) }
+    }
+
+    @objc func aiModeClicked(_ b: NSButton) {
+        let kind = LyricsAI.Kind.allCases[b.tag]
+        if aiMode == kind {
+            aiMode = nil            // 2nd press on the open one → hide
+        } else {
+            aiMode = kind
+            ensureNote(kind, generate: kind != .chat)
+        }
+        applyAIMode()
+    }
+
+    func applyAIMode() {
+        let mode = aiMode
+        for (i, b) in aiModeButtons.enumerated() {
+            b.state = mode == LyricsAI.Kind.allCases[i] ? .on : .off
+        }
+        let show = mode != nil
+        aiBox.isHidden = !show
+        aiBoxMinHeight?.isActive = show
+        aiStatus.stringValue = ""
+        renderAI()
+        if show { placeAISplit() }
+        if mode == .chat { window.makeFirstResponder(aiInput) }
+    }
+
+    func placeAISplit() {
+        DispatchQueue.main.async { [self] in
+            let H = aiSplit.bounds.height
+            guard aiMode != nil, H > 0 else { return }
+            let h = min(max(Config.shared.aiPanelHeight, 80), H - 60 - aiSplit.dividerThickness)
+            aiPlacing = true
+            aiSplit.setPosition(H - h - aiSplit.dividerThickness, ofDividerAt: 0)
+            aiPlacing = false
+        }
+    }
+
+    @objc func aiSplitResized(_ n: Notification) {
+        guard !aiPlacing, aiMode != nil, !aiBox.isHidden, lyricsVisible,
+              aiSplit.bounds.height > 0, aiBox.frame.height >= 80 else { return }
+        Config.shared.aiPanelHeight = Double(aiBox.frame.height)
+    }
+
+    /// saved note → else the file's tag → else (if asked) generate
+    func ensureNote(_ kind: LyricsAI.Kind, generate: Bool) {
+        guard let song = aiSong, !song.title.isEmpty else {
+            aiStatus.stringValue = "спершу ввімкни трек"; return
+        }
+        if let n = aiNotes[kind], !n.isEmpty || kind == .chat { return }
+        Task { @MainActor in
+            await loadTagNotes(song)
+            guard aiSong?.key == song.key else { return }
+            if aiNotes[kind]?.isEmpty == false || kind == .chat { renderAI(); return }
+            if generate, aiMode == kind { generateNote(kind) } else { renderAI() }
+        }
+    }
+
+    /// one tag read per song; notes found there go into the DB too
+    func loadTagNotes(_ song: AISong) async {
+        if let t = aiTagTask, t.key == song.key + song.path { await t.task.value; return }
+        guard let t = song.track, !song.path.isEmpty, TagWriter.supportsAINotes(song.path) else { return }
+        let task = Task { @MainActor in
+            var tags: [String: String] = [:]
+            if t.isRemote, let rp = t.remotePath, let host = remoteHost(for: rp) {
+                if aiSong?.key == song.key { aiStatus.stringValue = "читаю теги…" }
+                tags = (try? await TagWriter.readAINotesRemote(host: host, path: rp)) ?? [:]
+            } else if !t.isRemote {
+                let url = t.url
+                tags = (try? await Task.detached { try TagWriter.readAINotesLocal(url: url) }.value) ?? [:]
+            }
+            if aiSong?.key == song.key, aiStatus.stringValue == "читаю теги…" { aiStatus.stringValue = "" }
+            for k in LyricsAI.Kind.allCases {
+                let v = (tags[k.tagKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !v.isEmpty,
+                      LyricsCache.shared.note(k.rawValue, artist: song.artist, title: song.title) == nil
+                else { continue }
+                LyricsCache.shared.setNote(k.rawValue, artist: song.artist, title: song.title,
+                                           path: song.path, text: v, tagged: 1)
+                if aiSong?.key == song.key { aiNotes[k] = v }
+            }
+        }
+        aiTagTask = (song.key + song.path, task)
+        await task.value
+    }
+
+    @objc func aiGenClicked() {
+        if let m = aiMode, m != .chat { generateNote(m) }
+    }
+
+    func generateNote(_ kind: LyricsAI.Kind) {
+        guard let song = aiSong, !song.title.isEmpty else { return }
+        let rk = kind.rawValue + "|" + song.key
+        guard !aiRunning.contains(rk) else { return }
+        aiRunning.insert(rk)
+        renderAI()
+        let ctx = aiContext()
+        Task { @MainActor in
+            defer {
+                aiRunning.remove(rk)
+                if aiSong?.key == song.key { renderAI() }
+            }
+            do {
+                let text = try await LyricsAI.shared.generate(kind, ctx: ctx) { [weak self] p in
+                    guard let self, self.aiSong?.key == song.key, self.aiMode == kind else { return }
+                    self.aiStatus.stringValue = p
+                }.trimmingCharacters(in: .whitespacesAndNewlines)
+                LyricsCache.shared.setNote(kind.rawValue, artist: song.artist, title: song.title,
+                                           path: song.path, text: text, tagged: 0)
+                if aiSong?.key == song.key { aiNotes[kind] = text; aiStatus.stringValue = savedNote(song) }
+                flushAINotes()
+            } catch {
+                if aiSong?.key == song.key { aiStatus.stringValue = "✗ \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    func savedNote(_ song: AISong) -> String {
+        if song.path.isEmpty || !TagWriter.supportsAINotes(song.path) { return "💾 збережено" }
+        return song.path == currentPlayingKey
+            ? "💾 збережено; у тег файлу запишу, щойно трек зміниться" : "💾 збережено в тег"
     }
 
     @objc func aiAsk() {
         let q = aiInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
-        aiInput.stringValue = ""
-        aiRun(q, shown: q)
-    }
-
-    /// toggle: 2nd press hides the answer pane; showing uses what's already
-    /// loaded (saved interpretation / chat), generates only when there's nothing.
-    /// ⌥-click always regenerates.
-    @objc func aiInterpret() {
-        let regenerate = NSEvent.modifierFlags.contains(.option)
-        if !regenerate, !aiAnswerScroll.isHidden {
-            setInterpVisible(false)
-            return
-        }
-        setInterpVisible(true)
-        if !regenerate, !aiAnswer.string.isEmpty { return }
-        if LyricsAI.shared.busy { return }   // the answer is on its way
-        aiRun(LyricsAI.interpretPrompt, shown: "💡 тлумачення")
-    }
-
-    /// user's choice, remembered: hidden → new songs don't pop their saved interpretation
-    func setInterpVisible(_ v: Bool) {
-        Config.shared.aiInterpVisible = v
-        aiAnswerScroll.isHidden = !v
-        aiFindButton.state = v ? .on : .off
-    }
-
-    @objc func aiClear() {
-        LyricsAI.shared.reset()
-        aiAnswer.string = ""
-        aiStatus.stringValue = ""
-        aiAnswerScroll.isHidden = true
-        aiFindButton.state = .off
-    }
-
-    func aiRun(_ q: String, shown: String) {
+        guard !q.isEmpty, let song = aiSong, !song.title.isEmpty else { return }
         guard !LyricsAI.shared.busy else { aiStatus.stringValue = "зачекай, AI ще відповідає…"; return }
+        aiInput.stringValue = ""
         let ctx = aiContext()
-        guard !ctx.title.isEmpty else { aiStatus.stringValue = "спершу ввімкни трек"; return }
-        // the file to tag: only when the pane talks about the playing track itself
-        // (not a song typed into the header)
-        let t = currentTrack()
-        let path = t.map { $0.artist == ctx.artist && $0.title == ctx.title ? trackKey($0) : "" } ?? ""
-        let isInterp = q == LyricsAI.interpretPrompt
-        setInterpVisible(true)
-        aiAppend("\n▸ \(shown)\n", bold: true)
-        aiFindButton.isEnabled = false
+        let history = aiNotes[.chat] ?? ""
+        aiChatPending = q
+        renderAI()
         Task { @MainActor in
-            defer { aiFindButton.isEnabled = true }
+            defer { if aiSong?.key == song.key { aiChatPending = nil; renderAI() } }
             do {
-                let a = try await LyricsAI.shared.ask(q, ctx: ctx) { [weak self] p in
-                    guard let self, self.aiContext().key == ctx.key else { return }
+                let a = try await LyricsAI.shared.ask(q, ctx: ctx, history: history) { [weak self] p in
+                    guard let self, self.aiSong?.key == song.key else { return }
                     self.aiStatus.stringValue = p
                 }
-                if isInterp {
-                    LyricsCache.shared.setInterpretation(artist: ctx.artist, title: ctx.title,
-                                                         path: path, text: a, tagged: 0)
-                    flushInterpretations()
-                }
-                // the song changed meanwhile → its pane shows its own interpretation
-                guard aiContext().key == ctx.key else { return }
-                aiAppend(a + "\n", bold: false)
-                aiStatus.stringValue = ""
+                let entry = "▸ \(q)\n\(a.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+                let prev = LyricsCache.shared.note(LyricsAI.Kind.chat.rawValue,
+                                                   artist: song.artist, title: song.title) ?? ""
+                let all = prev.isEmpty ? entry : prev + "\n" + entry
+                LyricsCache.shared.setNote(LyricsAI.Kind.chat.rawValue, artist: song.artist,
+                                           title: song.title, path: song.path, text: all, tagged: 0)
+                if aiSong?.key == song.key { aiNotes[.chat] = all; aiStatus.stringValue = savedNote(song) }
+                flushAINotes()
             } catch {
-                guard aiContext().key == ctx.key else { return }
-                aiAppend("✗ \(error.localizedDescription)\n", bold: false)
-                aiStatus.stringValue = ""
+                if aiSong?.key == song.key { aiStatus.stringValue = "✗ \(error.localizedDescription)" }
             }
         }
     }
 
-    // MARK: stored interpretations (lyrics.db + file tag TXXX/INTERPRETATION)
-
-    var interpSeq = 0
-    var interpFlushing = false
-
-    /// new song in the lyrics pane: drop the old conversation, show this song's
-    /// saved interpretation (local DB first, then the file's own tag)
-    func showInterpretation(artist: String, title: String, track: Track?) {
-        interpSeq += 1
-        let seq = interpSeq
+    @objc func aiClearChat() {
+        guard let song = aiSong, !(aiNotes[.chat] ?? "").isEmpty else { return }
+        LyricsCache.shared.setNote(LyricsAI.Kind.chat.rawValue, artist: song.artist, title: song.title,
+                                   path: song.path, text: "", tagged: 0)
+        aiNotes[.chat] = ""
         LyricsAI.shared.reset()
+        aiStatus.stringValue = "історію питань стерто"
+        renderAI()
+        flushAINotes()
+    }
+
+    func renderAI() {
+        guard let mode = aiMode, aiAnswer != nil else { return }
+        let chat = mode == .chat
+        aiInput.isHidden = !chat
+        aiClearButton.isHidden = !chat
+        aiGenButton.isHidden = chat
         aiAnswer.string = ""
-        aiStatus.stringValue = ""
-        aiAnswerScroll.isHidden = true
-        aiFindButton.state = .off
-        if let s = LyricsCache.shared.interpretation(artist: artist, title: title) {
-            showSavedInterpretation(s)
+        let key = aiSong.map { mode.rawValue + "|" + $0.key } ?? ""
+        let running = aiRunning.contains(key)
+        if chat {
+            let h = aiNotes[.chat] ?? ""
+            aiClearButton.isEnabled = !h.isEmpty
+            for line in h.components(separatedBy: "\n") {
+                if line.hasPrefix("▸ ") { aiAppend("\n" + line + "\n", bold: true) }
+                else { aiAppend(line + "\n", bold: false) }
+            }
+            if let q = aiChatPending { aiAppend("\n▸ \(q)\n", bold: true); aiAppend("…\n", bold: false) }
+            if h.isEmpty && aiChatPending == nil {
+                aiAppend("Спитай що завгодно про цю пісню. Історія питань зберігається (і в тег файлу).\n", bold: true)
+            }
+            aiAnswer.scrollToEndOfDocument(nil)
             return
         }
-        guard let t = track, !artist.isEmpty, Config.shared.lyricsEnabled,
-              TagWriter.supportsInterpretation(trackKey(t)) else { return }
-        let key = trackKey(t)
-        Task { @MainActor in
-            var text = ""
-            if t.isRemote, let rp = t.remotePath, let host = remoteHost(for: rp) {
-                text = (try? await TagWriter.readInterpretationRemote(host: host, path: rp)) ?? ""
-            } else if !t.isRemote {
-                let url = t.url
-                text = (try? await Task.detached { try TagWriter.readInterpretationLocal(url: url) }.value) ?? ""
-            }
-            let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !s.isEmpty else { return }
-            LyricsCache.shared.setInterpretation(artist: artist, title: title, path: key, text: s, tagged: 1)
-            guard seq == interpSeq, aiAnswer.string.isEmpty else { return }
-            showSavedInterpretation(s)
+        let note = aiNotes[mode] ?? ""
+        aiGenButton.title = note.isEmpty ? "✨ Згенерувати" : "↻ Заново"
+        aiGenButton.isEnabled = !running && aiSong?.title.isEmpty == false
+        if !note.isEmpty {
+            aiAppend(note + "\n", bold: false)
+        } else if running {
+            aiAppend("claude працює… (результат збережеться)\n", bold: true)
+        } else {
+            aiAppend((mode == .translation ? "Перекладу" : "Тлумачення")
+                     + " для цієї пісні ще немає — «✨ Згенерувати».\n", bold: true)
         }
-    }
-
-    func showSavedInterpretation(_ s: String) {
-        aiAnswerScroll.isHidden = !Config.shared.aiInterpVisible
-        aiFindButton.state = Config.shared.aiInterpVisible ? .on : .off
-        aiAppend("▸ 💡 тлумачення (збережене)\n", bold: true)
-        aiAppend(s + "\n", bold: false)
         aiAnswer.scrollToBeginningOfDocument(nil)
     }
 
-    /// copy new interpretations into their files' tags — never the file that is
+    /// copy new notes into their files' tags — never the file that is
     /// playing right now (rewriting it mid-stream would break playback)
-    func flushInterpretations() {
-        guard !interpFlushing, !lib.tracks.isEmpty else { return }
-        let pending = LyricsCache.shared.untaggedInterpretations()
+    func flushAINotes() {
+        guard !aiFlushing, !lib.tracks.isEmpty else { return }
+        let pending = LyricsCache.shared.untaggedNotes()
         guard !pending.isEmpty else { return }
-        interpFlushing = true
+        aiFlushing = true
         Task { @MainActor in
-            defer { interpFlushing = false }
-            for p in pending where p.path != currentPlayingKey {
-                guard TagWriter.supportsInterpretation(p.path) else {
-                    LyricsCache.shared.markInterpretation(artist: p.artist, title: p.title, tagged: 2)
+            defer { aiFlushing = false }
+            for (path, notes) in Dictionary(grouping: pending, by: \.path) where path != currentPlayingKey {
+                guard TagWriter.supportsAINotes(path) else {
+                    for n in notes { LyricsCache.shared.markNote(n.kind, artist: n.artist, title: n.title, text: n.text, tagged: 2) }
                     continue
                 }
-                guard let t = lib.tracks.first(where: { trackKey($0) == p.path }) else { continue }
+                guard let t = lib.tracks.first(where: { trackKey($0) == path }) else { continue }
+                var dict: [String: String] = [:]
+                for n in notes { if let k = LyricsAI.Kind(rawValue: n.kind) { dict[k.tagKey] = n.text } }
                 do {
                     if t.isRemote, let rp = t.remotePath, let host = remoteHost(for: rp) {
-                        try await TagWriter.writeInterpretationRemote(host: host, path: rp, text: p.text)
+                        try await TagWriter.writeAINotesRemote(host: host, path: rp, notes: dict)
                     } else if !t.isRemote {
-                        let url = t.url, text = p.text
-                        try await Task.detached { try TagWriter.writeInterpretationLocal(url: url, text: text) }.value
+                        let url = t.url, d = dict
+                        try await Task.detached { try TagWriter.writeAINotesLocal(url: url, notes: d) }.value
                     } else { continue }
-                    LyricsCache.shared.markInterpretation(artist: p.artist, title: p.title, tagged: 1)
-                    print("interpretation → tag: \(p.path)")
+                    for n in notes { LyricsCache.shared.markNote(n.kind, artist: n.artist, title: n.title, text: n.text, tagged: 1) }
+                    print("ai notes → tag: \(path) \(dict.keys.sorted())")
                 } catch {
-                    print("interpretation tag write failed: \(p.path): \(error.localizedDescription)")
+                    print("ai notes tag write failed: \(path): \(error.localizedDescription)")
                 }
             }
         }
@@ -1635,7 +1795,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let b = parts.count > 1
             ? parts.dropFirst().joined(separator: " - ").trimmingCharacters(in: .whitespaces) : ""
         guard !a.isEmpty, !b.isEmpty else { return }
-        showInterpretation(artist: a, title: b, track: nil)
+        aiSongChanged(artist: a, title: b, track: nil)
         lyricsReqSeq += 1
         let seq = lyricsReqSeq
         currentLyrics = nil

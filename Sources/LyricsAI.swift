@@ -35,6 +35,14 @@ final class LyricsAI {
 
     func reset() { sessionID = nil; contextKey = "" }
 
+    static let translatePrompt = """
+        Переклади текст цієї пісні українською. Іде строфа за строфою, рядок за рядком, \
+        зберігай поділ на строфи; переклад точний за змістом, але природною мовою (не дослівно, \
+        якщо так незрозуміло). Ідіоми, сленг і гру слів — переклади за змістом і коротко поясни \
+        в примітці в кінці. Якщо тексту вище немає або він явно не той — знайди правильний у вебі. \
+        Якщо пісня вже українською — так і скажи одним рядком. Тільки переклад і примітки, без вступу.
+        """
+
     static let interpretPrompt = """
         Розтлумач цю пісню: про що вона, головна ідея, ключові образи й рядки (коротко цитуй), \
         контекст створення, якщо відомий. Використай тлумачення й коментарі з songmeanings \
@@ -65,39 +73,84 @@ final class LyricsAI {
 
     func cancel() { proc?.terminate() }
 
-    func ask(_ question: String, ctx: Context, progress: @escaping (String) -> Void) async throws -> String {
-        guard let cli = Self.cliPath() else { throw AIError.noCLI }
+    /// what a song's AI note is; rawValue = DB kind, tagKey = file tag field
+    enum Kind: String, CaseIterable {
+        case interpretation, translation, chat
+        var tagKey: String {
+            switch self {
+            case .interpretation: return "INTERPRETATION"
+            case .translation: return "TRANSLATION"
+            case .chat: return "AI_CHAT"
+            }
+        }
+    }
+
+    static func prompt(for kind: Kind) -> String {
+        kind == .translation ? translatePrompt : interpretPrompt
+    }
+
+    /// first-turn context: the song, its lyrics, songmeanings page
+    private func songBlock(_ ctx: Context, progress: @escaping (String) -> Void,
+                           songmeanings: Bool) async -> String {
+        var sm: String?
+        if songmeanings {
+            progress("читаю songmeanings…")
+            sm = await SongMeanings.lookup(artist: ctx.artist, title: ctx.title)
+        }
+        let lyr = ctx.lyrics.trimmingCharacters(in: .whitespacesAndNewlines)
+        var s = """
+            <now_playing>
+            artist: \(ctx.artist)
+            title: \(ctx.title)
+            album: \(ctx.album.isEmpty ? "—" : ctx.album)
+            </now_playing>
+            <lyrics_shown_in_player>
+            \(lyr.isEmpty ? "(none found)" : lyr)
+            </lyrics_shown_in_player>
+            """
+        if songmeanings {
+            s += "\n<songmeanings>\n\(sm ?? "(nothing found on songmeanings.com)")\n</songmeanings>"
+        }
+        return s
+    }
+
+    /// interpretation / translation: a fresh one-off conversation each time
+    /// (never mixes with the chat), several can run at once
+    func generate(_ kind: Kind, ctx: Context, progress: @escaping (String) -> Void) async throws -> String {
+        let block = await songBlock(ctx, progress: progress, songmeanings: kind == .interpretation)
+        return try await call(prompt: block + "\n\n" + Self.prompt(for: kind), resume: nil,
+                              progress: progress).text
+    }
+
+    /// chat about the song; `history` = saved Q&A (fed back in when the
+    /// claude session is gone, e.g. after a restart)
+    func ask(_ question: String, ctx: Context, history: String,
+             progress: @escaping (String) -> Void) async throws -> String {
         busy = true
-        defer { busy = false; proc = nil }
+        defer { busy = false }
         if ctx.key != contextKey { sessionID = nil; contextKey = ctx.key }
         var prompt = question
         if sessionID == nil {
-            progress("читаю songmeanings…")
-            let sm = await SongMeanings.lookup(artist: ctx.artist, title: ctx.title)
-            let lyr = ctx.lyrics.trimmingCharacters(in: .whitespacesAndNewlines)
-            prompt = """
-                <now_playing>
-                artist: \(ctx.artist)
-                title: \(ctx.title)
-                album: \(ctx.album.isEmpty ? "—" : ctx.album)
-                </now_playing>
-                <lyrics_shown_in_player>
-                \(lyr.isEmpty ? "(none found)" : lyr)
-                </lyrics_shown_in_player>
-                <songmeanings>
-                \(sm ?? "(nothing found on songmeanings.com)")
-                </songmeanings>
-
-                \(question)
-                """
+            var block = await songBlock(ctx, progress: progress, songmeanings: true)
+            let h = history.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !h.isEmpty { block += "\n<earlier_questions_and_answers>\n\(h)\n</earlier_questions_and_answers>" }
+            prompt = block + "\n\n" + question
         }
+        let r = try await call(prompt: prompt, resume: sessionID, progress: progress)
+        if let sid = r.session { sessionID = sid }
+        return r.text
+    }
+
+    private func call(prompt: String, resume: String?,
+                      progress: @escaping (String) -> Void) async throws -> (text: String, session: String?) {
+        guard let cli = Self.cliPath() else { throw AIError.noCLI }
         var args = ["-p", "--output-format", "json",
                     "--tools", "WebSearch", "WebFetch",
                     "--allowedTools", "WebSearch", "WebFetch",
                     "--strict-mcp-config",
-                    "--append-system-prompt", Self.system]
-        if !Config.shared.aiModel.isEmpty { args += ["--model", Config.shared.aiModel] }
-        if let sid = sessionID { args += ["--resume", sid] }
+                    "--append-system-prompt", Self.system,
+                    "--model", Config.shared.aiModel]
+        if let sid = resume { args += ["--resume", sid] }
         let started = Date()
         let tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
             Task { @MainActor in progress("claude думає… \(Int(Date().timeIntervalSince(started))) с") }
@@ -107,12 +160,11 @@ final class LyricsAI {
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any] else {
             throw AIError.failed("незрозуміла відповідь claude: \(out.prefix(200))")
         }
-        if let sid = obj["session_id"] as? String { sessionID = sid }
         let result = obj["result"] as? String ?? ""
         if obj["is_error"] as? Bool == true {
             throw AIError.failed("claude: " + (result.isEmpty ? (obj["terminal_reason"] as? String ?? "помилка") : result))
         }
-        return result
+        return (result, obj["session_id"] as? String)
     }
 
     private func run(_ cli: String, args: [String], stdin: String) async throws -> String {

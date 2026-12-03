@@ -379,14 +379,15 @@ enum TagWriter {
     }
 }
 
-// MARK: - AI interpretation stored in the file's tags
-// MP3: ID3 TXXX frame with description INTERPRETATION; FLAC: Vorbis comment
-// INTERPRETATION. Other formats aren't written (the local DB still has it).
+// MARK: - AI notes stored in the file's tags
+// MP3: ID3 TXXX frames (description = key); FLAC: Vorbis comments.
+// Keys: INTERPRETATION, TRANSLATION, AI_CHAT. Other formats aren't written
+// (the local DB still has them).
 
 extension TagWriter {
-    static let interpKey = "INTERPRETATION"
+    static let aiKeys = ["INTERPRETATION", "TRANSLATION", "AI_CHAT"]
 
-    static func supportsInterpretation(_ path: String) -> Bool {
+    static func supportsAINotes(_ path: String) -> Bool {
         ["mp3", "flac"].contains((path as NSString).pathExtension.lowercased())
     }
 
@@ -406,62 +407,72 @@ extension TagWriter {
         return (desc, i <= rest.count ? decodeText([enc] + rest[i...]) : "")
     }
 
-    static func readInterpretationLocal(url: URL) throws -> String {
+    /// key → text for every AI note present in the file
+    static func readAINotesLocal(url: URL) throws -> [String: String] {
         let b = [UInt8](try Data(contentsOf: url))
+        var out: [String: String] = [:]
         if url.pathExtension.lowercased() == "flac" {
-            let c = try flacComments(b).comments
-            return c.first { $0.uppercased().hasPrefix(interpKey + "=") }
-                .map { String($0.dropFirst(interpKey.count + 1)) } ?? ""
+            for c in try flacComments(b).comments {
+                guard let eq = c.firstIndex(of: "=") else { continue }
+                let k = c[..<eq].uppercased()
+                if aiKeys.contains(k) { out[k] = String(c[c.index(after: eq)...]) }
+            }
+            return out
         }
         for f in parseID3(b).frames where f.id == "TXXX" {
-            if let t = txxx(f.body), t.desc.uppercased() == interpKey { return t.value }
+            if let t = txxx(f.body), aiKeys.contains(t.desc.uppercased()) { out[t.desc.uppercased()] = t.value }
         }
-        return ""
+        return out
     }
 
-    /// replace only the interpretation; every other frame/comment stays as is
-    static func writeInterpretationLocal(url: URL, text: String) throws {
+    /// set/replace only the given keys ("" removes one); everything else stays
+    static func writeAINotesLocal(url: URL, notes: [String: String]) throws {
         let raw = [UInt8](try Data(contentsOf: url))
+        let keys = Set(notes.keys)
         if url.pathExtension.lowercased() == "flac" {
             let (vendor, old) = try flacComments(raw)
-            var comments = old.filter { !$0.uppercased().hasPrefix(interpKey + "=") }
-            if !text.isEmpty { comments.append("\(interpKey)=\(text)") }
+            var comments = old.filter { c in
+                guard let eq = c.firstIndex(of: "=") else { return true }
+                return !keys.contains(c[..<eq].uppercased())
+            }
+            for (k, v) in notes.sorted(by: { $0.key < $1.key }) where !v.isEmpty { comments.append("\(k)=\(v)") }
             try writeFlacComments(url: url, raw: raw, vendor: vendor, comments: comments)
             return
         }
         let parsed = parseID3(raw)
         var frames: [UInt8] = []
         for f in parsed.frames {
-            if f.id == "TXXX", let t = txxx(f.body), t.desc.uppercased() == interpKey { continue }
+            if f.id == "TXXX", let t = txxx(f.body), keys.contains(t.desc.uppercased()) { continue }
             frames += frame(f.id, f.body)
         }
-        if !text.isEmpty {
-            frames += frame("TXXX", [0x01] + u16(interpKey) + [0, 0] + u16(text))
+        for (k, v) in notes.sorted(by: { $0.key < $1.key }) where !v.isEmpty {
+            frames += frame("TXXX", [0x01] + u16(k) + [0, 0] + u16(v))
         }
         frames += [UInt8](repeating: 0, count: 1024)
         var audio = Array(raw[parsed.audioStart...])
+        // ID3v1 trailer is dropped exactly like the editor does (v2 carries the data)
         if audio.count > 128, audio[audio.count - 128] == 0x54, audio[audio.count - 127] == 0x41,
            audio[audio.count - 126] == 0x47 { audio.removeLast(128) }
-        // ID3v1 trailer is dropped exactly like the editor does (v2 carries the data)
         let tag = Array("ID3".utf8) + [3, 0, 0] + synchsafe(frames.count) + frames
         try replaceAtomically(url, with: Data(tag + audio))
     }
 
-    static let pyInterpScript = """
+    static let pyNotesScript = """
         import base64, json, sys
         p = sys.argv[1]
         write = len(sys.argv) > 2
-        text = json.loads(base64.b64decode(sys.argv[2]).decode())['text'] if write else ''
-        K = 'INTERPRETATION'
+        notes = json.loads(base64.b64decode(sys.argv[2]).decode()) if write else {}
+        KEYS = ['INTERPRETATION', 'TRANSLATION', 'AI_CHAT']
         if p.lower().endswith('.flac'):
             from mutagen.flac import FLAC
             audio = FLAC(p)
             if not write:
-                v = (audio.tags or {}).get(K)
-                print(json.dumps({'text': v[0] if v else ''}, ensure_ascii=False)); sys.exit(0)
+                t = audio.tags or {}
+                print(json.dumps({k: t.get(k)[0] for k in KEYS if t.get(k)}, ensure_ascii=False)); sys.exit(0)
             if audio.tags is None: audio.add_tags()
-            if K in audio.tags: del audio.tags[K]
-            if text: audio.tags[K] = [text]
+            for k, v in notes.items():
+                if k in audio.tags: del audio.tags[k]
+                if v: audio.tags[k] = [v]
             audio.save()
         else:
             from mutagen.id3 import ID3, ID3NoHeaderError, TXXX
@@ -469,14 +480,17 @@ extension TagWriter {
                 t = ID3(p)
             except ID3NoHeaderError:
                 if not write:
-                    print(json.dumps({'text': ''})); sys.exit(0)
+                    print('{}'); sys.exit(0)
                 t = ID3()
             if not write:
-                f = t.get('TXXX:' + K)
-                print(json.dumps({'text': str(f.text[0]) if f is not None and f.text else ''},
-                                 ensure_ascii=False)); sys.exit(0)
-            t.delall('TXXX:' + K)
-            if text: t.add(TXXX(encoding=1, desc=K, text=[text]))
+                out = {}
+                for k in KEYS:
+                    f = t.get('TXXX:' + k)
+                    if f is not None and f.text: out[k] = str(f.text[0])
+                print(json.dumps(out, ensure_ascii=False)); sys.exit(0)
+            for k, v in notes.items():
+                t.delall('TXXX:' + k)
+                if v: t.add(TXXX(encoding=1, desc=k, text=[v]))
             if t.version < (2, 4, 0):
                 t.update_to_v23(); t.save(p, v2_version=3)
             else:
@@ -484,17 +498,17 @@ extension TagWriter {
         print('ok')
         """
 
-    static func readInterpretationRemote(host: String, path: String) async throws -> String {
-        let out = try await runPy(host: host, script: pyInterpScript, path: path, arg: nil)
+    static func readAINotesRemote(host: String, path: String) async throws -> [String: String] {
+        let out = try await runPy(host: host, script: pyNotesScript, path: path, arg: nil)
         guard let line = out.split(separator: "\n").last,
               let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-        else { throw TagWriterError.corrupted("не вдалося прочитати тлумачення: \(out.prefix(200))") }
-        return obj["text"] as? String ?? ""
+        else { throw TagWriterError.corrupted("не вдалося прочитати AI-теги: \(out.prefix(200))") }
+        return obj.compactMapValues { $0 as? String }
     }
 
-    static func writeInterpretationRemote(host: String, path: String, text: String) async throws {
-        let j = try JSONSerialization.data(withJSONObject: ["text": text])
-        let out = try await runPy(host: host, script: pyInterpScript, path: path,
+    static func writeAINotesRemote(host: String, path: String, notes: [String: String]) async throws {
+        let j = try JSONSerialization.data(withJSONObject: notes)
+        let out = try await runPy(host: host, script: pyNotesScript, path: path,
                                   arg: String(decoding: j, as: UTF8.self))
         guard out.contains("ok") else { throw TagWriterError.corrupted("сервер не підтвердив запис") }
     }

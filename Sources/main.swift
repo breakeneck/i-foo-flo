@@ -484,7 +484,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiFindButton = NSButton(title: "💡 Тлумачення", target: self, action: #selector(aiInterpret))
         aiFindButton.bezelStyle = .rounded
         aiFindButton.controlSize = .small
-        aiFindButton.toolTip = "AI-інтерпретація пісні: songmeanings (тлумачення + коментарі) і веб"
+        aiFindButton.setButtonType(.pushOnPushOff)
+        aiFindButton.toolTip = "Показати / сховати тлумачення пісні (songmeanings + веб).\n⌥-клік — згенерувати заново"
         let aiClear = NSButton(title: "✕", target: self, action: #selector(aiClear))
         aiClear.bezelStyle = .rounded
         aiClear.controlSize = .small
@@ -1455,13 +1456,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiRun(q, shown: q)
     }
 
-    @objc func aiInterpret() { aiRun(LyricsAI.interpretPrompt, shown: "💡 тлумачення") }
+    /// toggle: 2nd press hides the answer pane; showing uses what's already
+    /// loaded (saved interpretation / chat), generates only when there's nothing.
+    /// ⌥-click always regenerates.
+    @objc func aiInterpret() {
+        let regenerate = NSEvent.modifierFlags.contains(.option)
+        if !regenerate, !aiAnswerScroll.isHidden {
+            setInterpVisible(false)
+            return
+        }
+        setInterpVisible(true)
+        if !regenerate, !aiAnswer.string.isEmpty { return }
+        if LyricsAI.shared.busy { return }   // the answer is on its way
+        aiRun(LyricsAI.interpretPrompt, shown: "💡 тлумачення")
+    }
+
+    /// user's choice, remembered: hidden → new songs don't pop their saved interpretation
+    func setInterpVisible(_ v: Bool) {
+        Config.shared.aiInterpVisible = v
+        aiAnswerScroll.isHidden = !v
+        aiFindButton.state = v ? .on : .off
+    }
 
     @objc func aiClear() {
         LyricsAI.shared.reset()
         aiAnswer.string = ""
         aiStatus.stringValue = ""
         aiAnswerScroll.isHidden = true
+        aiFindButton.state = .off
     }
 
     func aiRun(_ q: String, shown: String) {
@@ -1473,7 +1495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let t = currentTrack()
         let path = t.map { $0.artist == ctx.artist && $0.title == ctx.title ? trackKey($0) : "" } ?? ""
         let isInterp = q == LyricsAI.interpretPrompt
-        aiAnswerScroll.isHidden = false
+        setInterpVisible(true)
         aiAppend("\n▸ \(shown)\n", bold: true)
         aiFindButton.isEnabled = false
         Task { @MainActor in
@@ -1514,6 +1536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         aiAnswer.string = ""
         aiStatus.stringValue = ""
         aiAnswerScroll.isHidden = true
+        aiFindButton.state = .off
         if let s = LyricsCache.shared.interpretation(artist: artist, title: title) {
             showSavedInterpretation(s)
             return
@@ -1538,7 +1561,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     func showSavedInterpretation(_ s: String) {
-        aiAnswerScroll.isHidden = false
+        aiAnswerScroll.isHidden = !Config.shared.aiInterpVisible
+        aiFindButton.state = Config.shared.aiInterpVisible ? .on : .off
         aiAppend("▸ 💡 тлумачення (збережене)\n", bold: true)
         aiAppend(s + "\n", bold: false)
         aiAnswer.scrollToBeginningOfDocument(nil)

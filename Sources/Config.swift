@@ -66,6 +66,11 @@ final class Config {
         get { d.string(forKey: "cfg.ai_model") ?? "" }
         set { d.set(newValue, forKey: "cfg.ai_model") }
     }
+    /// interpretation pane toggled on (💡) — new songs show their saved one
+    var aiInterpVisible: Bool {
+        get { d.object(forKey: "cfg.ai_interp_visible") as? Bool ?? true }
+        set { d.set(newValue, forKey: "cfg.ai_interp_visible") }
+    }
     var lyricsEnabled: Bool {
         get { d.object(forKey: "cfg.lyrics_enabled") as? Bool ?? false }
         set { d.set(newValue, forKey: "cfg.lyrics_enabled") }

@@ -1846,6 +1846,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                     .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]))
             }
             if !t.notes.isEmpty { aiAppend("\n" + t.notes + "\n", bold: false) }
+            // the hidden word glossary that comes with the translation
+            let wordsRunning = aiSong.map { aiRunning.contains(LyricsAI.Kind.words.rawValue + "|" + $0.key) } ?? false
+            if wordsRunning {
+                aiAppend("\n⏳ складаю послівний переклад…\n", bold: true)
+            } else if aiNotes[.words]?.isEmpty == false {
+                aiAppend("\n📖 Послівний переклад є — клікни слово в тексті пісні.\n", bold: false)
+            } else {
+                aiAppend("\nПослівного перекладу ще немає (з'явиться разом із перекладом).\n", bold: false)
+            }
             aiAnswer.scrollToBeginningOfDocument(nil)
             if lastLyricsIdx >= 0 { highlightTranslationLine(lastLyricsIdx) }
             return
@@ -2090,7 +2099,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
 
     /// popup text (also when the glossary arrives while it is open)
     func refreshWordPopup() {
-        guard let label = wordPopLabel, wordPopover?.isShown == true else { return }
+        guard let label = wordPopLabel, wordPopover != nil else { return }
         let t = wordPopupText()
         let s = NSMutableAttributedString(string: t.head + "\n", attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.labelColor])

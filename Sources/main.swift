@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var wordPopover: NSPopover?   // word click in the lyrics → its translation
     var wordPopLabel: NSTextField?
     var wordPopWord = ""
+    var wordsDict: (src: String, dict: [String: String]) = ("", [:])   // parsed glossary of aiSong
     var lyricsSplit: NSSplitView!
     var outline: NSOutlineView!
     var treeRoots: [FolderNode] = []
@@ -1721,6 +1722,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let rk = kind.rawValue + "|" + song.key
         guard !aiRunning.contains(rk) else { return }
         aiRunning.insert(rk)
+        // the word-by-word glossary is generated together with the translation
+        // (parallel call), both are saved to the DB + tags
+        if kind == .translation { generateNote(.words) }
         renderAI()
         var ctx = aiContext()
         // translation of known lyrics: line by line, stored with the same
@@ -1750,11 +1754,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                 LyricsCache.shared.setNote(kind.rawValue, artist: song.artist, title: song.title,
                                            path: song.path, text: text, tagged: 0)
                 if aiSong?.key == song.key { aiNotes[kind] = text; aiStatus.stringValue = savedNote(song) }
-                if kind == .words {
-                    if aiSong?.key == song.key { refreshWordPopup() }
-                } else if kind == .translation {
-                    generateNote(.words)    // hidden glossary for word clicks, comes with every translation
-                }
+                if kind == .words, aiSong?.key == song.key { refreshWordPopup() }
                 flushAINotes()
             } catch {
                 if aiSong?.key == song.key {
@@ -2059,7 +2059,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let w = wordPopWord
         guard let song = aiSong else { return (w, "") }
         if let g = aiNotes[.words], !g.isEmpty {
-            return (w, Self.wordTranslation(w, in: LyricsAI.parseWords(g)) ?? "— у словнику цієї пісні немає")
+            if wordsDict.src != g { wordsDict = (g, LyricsAI.parseWords(g)) }
+            return (w, Self.wordTranslation(w, in: wordsDict.dict) ?? "— у словнику цієї пісні немає")
         }
         if aiRunning.contains(LyricsAI.Kind.words.rawValue + "|" + song.key) { return (w, "⏳ claude складає словник слів…") }
         if aiNotes[.translation]?.isEmpty != false { return (w, "Спершу зроби 🌐 Переклад — з ним з'явиться й переклад кожного слова.") }

@@ -1571,6 +1571,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         renderAI()
         // panel open → pick up notes from the file's tag (never runs Claude by itself)
         if let m = aiMode { ensureNote(m, generate: false) }
+        // a song with an AI translation but no word glossary → make the glossary now.
+        // Translation in the DB, or a local file (cheap tag read); remote files are
+        // checked when the panel reads their tag. No translation → nothing happens.
+        let inDB = aiNotes[.translation]?.isEmpty == false
+        if inDB || ((track.map { !$0.isRemote } ?? false) && TagWriter.supportsAINotes(song.path)) {
+            if inDB, aiNotes[.words]?.isEmpty == false { return }
+            Task { @MainActor in
+                await loadTagNotes(song)
+                ensureWords(song)
+            }
+        }
+    }
+
+    /// translation exists, glossary doesn't → generate the glossary (once)
+    func ensureWords(_ song: AISong) {
+        guard aiSong?.key == song.key, aiNotes[.translation]?.isEmpty == false,
+              aiNotes[.words]?.isEmpty != false else { return }
+        generateNote(.words)
     }
 
     @objc func aiModeClicked(_ b: NSButton) {
@@ -1653,6 +1671,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         Task { @MainActor in
             await loadTagNotes(song)
             guard aiSong?.key == song.key else { return }
+            ensureWords(song)
             if aiNotes[kind]?.isEmpty == false || kind == .chat { renderAI(); return }
             if generate, aiMode == kind { generateNote(kind) } else { renderAI() }
         }

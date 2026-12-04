@@ -288,6 +288,8 @@ extension AppDelegate {
         menu.addItem(withTitle: "Перепід'єднати SSH", action: #selector(sshReconnect), keyEquivalent: "")
         menu.addItem(withTitle: "Налаштування…", action: #selector(openSettings), keyEquivalent: "")
         menu.addItem(.separator())
+        ctxRenameItem = menu.addItem(withTitle: "Перейменувати файл…",
+                                     action: #selector(renameFileFromMenu), keyEquivalent: "")
         ctxDeleteItem = menu.addItem(withTitle: "Видалити файл…",
                                      action: #selector(deleteFileFromMenu), keyEquivalent: "")
         for it in menu.items { it.target = self }
@@ -329,6 +331,8 @@ extension AppDelegate {
         treeMenu.addItem(withTitle: "Показати всі треки", action: #selector(clearFolderFilter), keyEquivalent: "")
         treeRescanItem = treeMenu.addItem(withTitle: "Рескан бібліотеки",
                                           action: #selector(rescanTreeFolder), keyEquivalent: "")
+        treeRenameItem = treeMenu.addItem(withTitle: "Перейменувати папку…",
+                                          action: #selector(renameFolderFromTree), keyEquivalent: "")
         treeDeleteItem = treeMenu.addItem(withTitle: "Видалити папку…",
                                           action: #selector(deleteFolderFromTree), keyEquivalent: "")
         for it in treeMenu.items { it.target = self }

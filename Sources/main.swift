@@ -322,6 +322,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     var ctxPropsItem: NSMenuItem?
     var ctxLoveItem: NSMenuItem?
     var ctxDeleteItem: NSMenuItem?
+    var ctxRenameItem: NSMenuItem?
+    var treeRenameItem: NSMenuItem?
     var treeDeleteItem: NSMenuItem?
     var headerMenu: NSMenu?
     var groupsHdrItem: NSMenuItem?
@@ -391,6 +393,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         }
     }
 
+    // MARK: rename file / folder
+
+    /// ask for a new name (nil = cancelled or unchanged)
+    func askName(title: String, current: String) -> String? {
+        let a = NSAlert()
+        a.messageText = title
+        a.addButton(withTitle: "Перейменувати")
+        a.addButton(withTitle: "Скасувати")
+        let f = NSTextField(string: current)
+        f.frame = NSRect(x: 0, y: 0, width: 420, height: 24)
+        a.accessoryView = f
+        a.window.initialFirstResponder = f
+        guard a.runModal() == .alertFirstButtonReturn else { return nil }
+        let n = f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty, n != current else { return nil }
+        guard !n.contains("/"), n != ".", n != ".." else {
+            renameError("Назва не може містити «/»."); return nil
+        }
+        return n
+    }
+
+    func renameError(_ text: String) {
+        let a = NSAlert()
+        a.messageText = "Не вдалось перейменувати"
+        a.informativeText = text
+        a.runModal()
+    }
+
+    /// move old → new on the server or locally; never overwrites an existing item
+    func movePath(_ old: String, to new: String, host: String?) async throws {
+        if let host {
+            let out = try await Ssh.run(host: host,
+                command: "if [ -e \(shellq(new)) ]; then echo EXISTS; else mv -- \(shellq(old)) \(shellq(new)) && echo OK; fi")
+            if out.contains("EXISTS") { throw Ssh.SshError.failed("«\((new as NSString).lastPathComponent)» уже існує") }
+            guard out.contains("OK") else { throw Ssh.SshError.failed("сервер не підтвердив перейменування") }
+        } else {
+            guard !FileManager.default.fileExists(atPath: new) else {
+                throw Ssh.SshError.failed("«\((new as NSString).lastPathComponent)» уже існує")
+            }
+            try FileManager.default.moveItem(atPath: old, toPath: new)
+        }
+    }
+
+    /// everything that remembers a path follows the rename (player, queue, session)
+    func pathsRenamed(from old: String, to new: String) {
+        func map(_ p: String) -> String {
+            if p == old { return new }
+            if p.hasPrefix(old + "/") { return new + p.dropFirst(old.count) }
+            return p
+        }
+        func mapTrack(_ t: Track) -> Track {
+            var t = t
+            if let rp = t.remotePath { t.remotePath = map(rp) }
+            else if t.url.isFileURL { t.url = URL(fileURLWithPath: map(t.url.path)) }
+            return t
+        }
+        if let k = currentPlayingKey { currentPlayingKey = map(k) }
+        if let p = currentPlayingPath { currentPlayingPath = map(p) }
+        if let np = nowPlaying { nowPlaying = mapTrack(np) }   // remote: the open stream keeps playing
+        if let ff = folderFilter { folderFilter = map(ff); Config.shared.folderFilterPath = map(ff) }
+        let c = Config.shared
+        c.lastTrackKey = map(c.lastTrackKey)
+        c.selectedTrackKey = map(c.selectedTrackKey)
+        c.treeExpanded = (treeQuery.isEmpty ? expandedTreePaths() : c.treeExpanded).map(map)
+        if !queue.items.isEmpty {
+            queue.set(queue.items.map(mapTrack))
+            c.queueKeys = queue.items.map(trackKey)
+        }
+    }
+
+    @objc func renameFileFromMenu() {
+        guard let t = ctxTrack() else { return }
+        let old = t.fullPath
+        let dir = t.dirPath
+        let oldName = (old as NSString).lastPathComponent
+        let ext = (oldName as NSString).pathExtension
+        guard var name = askName(title: "Нова назва файлу", current: oldName) else { return }
+        // the extension stays even if it was left out
+        if !ext.isEmpty, (name as NSString).pathExtension.lowercased() != ext.lowercased() { name += "." + ext }
+        let new = dir + "/" + name
+        let h = host(for: t.remotePath)
+        Task {
+            do {
+                try await movePath(old, to: new, host: h)
+                pathsRenamed(from: old, to: new)
+                lib.rescanFolder(path: dir)
+            } catch { renameError("\(old)\n\(error.localizedDescription)") }
+        }
+    }
+
+    @objc func renameFolderFromTree() {
+        guard let n = treeMenuNode, !treeRoots.contains(where: { $0.path == n.path }) else { return }
+        let old = n.path
+        let parent = (old as NSString).deletingLastPathComponent
+        guard let name = askName(title: "Нова назва папки", current: (old as NSString).lastPathComponent) else { return }
+        let new = parent + "/" + name
+        let h = lib.dirs.compactMap { parseSftp($0) }.first { old.hasPrefix($0.path + "/") }?.host
+        Task {
+            do {
+                try await movePath(old, to: new, host: h)
+                pathsRenamed(from: old, to: new)
+                lib.rescanFolder(path: parent)
+            } catch { renameError("\(old)\n\(error.localizedDescription)") }
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         if menu === headerMenu { buildHeaderMenu(menu); return }
         if menu === treeMenu {
@@ -399,9 +507,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             if let n = treeMenuNode, !treeRoots.contains(where: { $0.path == n.path }) {
                 treeRescanItem?.title = "Рескан папки: \(n.name)"
                 treeDeleteItem?.isEnabled = true
+                treeRenameItem?.isEnabled = true
             } else {
                 treeRescanItem?.title = "Рескан бібліотеки"
                 treeDeleteItem?.isEnabled = false   // library root: not deletable
+                treeRenameItem?.isEnabled = false
             }
             return
         }
@@ -411,6 +521,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         ctxPropsItem?.isEnabled = has
         ctxLoveItem?.isEnabled = has && LastFM.shared.isEnabled
         ctxDeleteItem?.isEnabled = has
+        ctxRenameItem?.isEnabled = has
     }
 
     func ctxTrack() -> Track? {
@@ -1153,7 +1264,8 @@ extension AppDelegate: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 break
             }
         }
-        let expanded = sessionReady && treeQuery.isEmpty ? expandedTreePaths() : Config.shared.treeExpanded
+        let expanded = sessionReady && treeQuery.isEmpty
+            ? Array(Set(expandedTreePaths() + Config.shared.treeExpanded)) : Config.shared.treeExpanded
         treeRestoring = true
         treeRoots = roots
         outline.reloadData()

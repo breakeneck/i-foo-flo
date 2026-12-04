@@ -69,26 +69,15 @@ extension AppDelegate {
             self.buildTree()
             self.applyFilter()
             self.restoreSession()
-            self.startBackfill()
         }
         SshMonitor.shared.onChange = { [weak self] in self?.updateSshStatus() }
         SshMonitor.shared.onReconnected = { [weak self] _ in self?.sshCameBack() }
-        LastFM.shared.onStatus = { [weak self] in self?.updateFmStatus() }
+        FmServer.shared.onStatus = { [weak self] in self?.updateFmStatus() }
         watchSshHosts()
         updateFmStatus()
         lib.scan()
 
-        let lastImport = UserDefaults.standard.double(forKey: "cfg.fm_loved_imported")
-        if LastFM.shared.isEnabled, Date().timeIntervalSince1970 - lastImport > 7 * 86400 {
-            Task {
-                let n = await LastFM.shared.importLoved()
-                if n > 0 {
-                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "cfg.fm_loved_imported")
-                    self.lib.hydrateStatsFromCache()
-                    self.applyFilter()
-                }
-            }
-        }
+        startFmSync()
 
         // the window is laid out now → dividers can be placed for real
         window.layoutIfNeeded()
@@ -203,7 +192,7 @@ extension AppDelegate {
         content.autoresizingMask = [.width, .height]
         window.contentView = content
 
-        // ---- toolbar: sidebar toggle | search | Last.fm + SSH state | lyrics toggle
+        // ---- toolbar: sidebar toggle | search | FM + SSH state | lyrics toggle
         searchItem = NSSearchToolbarItem(itemIdentifier: .fbSearch)
         searchItem.preferredWidthForSearchField = 320
         search = searchItem.searchField
@@ -240,7 +229,7 @@ extension AppDelegate {
         sshItem.label = "SSH"
         let fmItem = NSToolbarItem(itemIdentifier: .fbFm)
         fmItem.view = fmButton
-        fmItem.label = "Last.fm"
+        fmItem.label = "Статистика"
         toolbarItems = [.fbTree: treeItem, .fbSearch: searchItem, .fbFm: fmItem, .fbSsh: sshItem, .fbLyrics: lyrItem]
         let tb = NSToolbar(identifier: "MainToolbar")
         tb.delegate = self
@@ -285,6 +274,10 @@ extension AppDelegate {
                                    action: #selector(loveFromMenu), keyEquivalent: "")
         ctxPropsItem = menu.addItem(withTitle: "Властивості файлу",
                                     action: #selector(showProperties), keyEquivalent: "")
+        ctxArtistItem = menu.addItem(withTitle: "Виконавець — інформація",
+                                     action: #selector(artistInfoFromMenu), keyEquivalent: "")
+        ctxAlbumItem = menu.addItem(withTitle: "Альбом — інформація",
+                                    action: #selector(albumInfoFromMenu), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Рескан бібліотеки", action: #selector(rescan), keyEquivalent: "")
         menu.addItem(withTitle: "Перепід'єднати SSH", action: #selector(sshReconnect), keyEquivalent: "")
@@ -587,7 +580,30 @@ extension AppDelegate {
         nowSub.textColor = .secondaryLabelColor
         nowSub.lineBreakMode = .byTruncatingTail
         nowSub.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(100), for: .horizontal)
-        let info = NSStackView(views: [nowLabel, nowSub])
+        nowSub.setContentHuggingPriority(NSLayoutConstraint.Priority(100), for: .horizontal)
+        // "Artist — Album  ·  N прослух.": artist and album are links to the FM info popup
+        nowArtistLink = LinkButton()
+        nowArtistLink.target = self
+        nowArtistLink.action = #selector(nowArtistClicked)
+        nowArtistLink.toolTip = "Інформація про виконавця"
+        nowAlbumLink = LinkButton()
+        nowAlbumLink.target = self
+        nowAlbumLink.action = #selector(nowAlbumClicked)
+        nowAlbumLink.toolTip = "Інформація про альбом"
+        nowDash = NSTextField(labelWithString: " — ")
+        nowDash.font = .systemFont(ofSize: 11)
+        nowDash.textColor = .secondaryLabelColor
+        nowDash.setContentHuggingPriority(NSLayoutConstraint.Priority(900), for: .horizontal)
+        nowDash.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(900), for: .horizontal)
+        for l in [nowArtistLink!, nowAlbumLink!] {
+            l.setContentHuggingPriority(NSLayoutConstraint.Priority(800), for: .horizontal)
+        }
+        let subRow = NSStackView(views: [nowArtistLink, nowDash, nowAlbumLink, nowSub])
+        subRow.orientation = .horizontal
+        subRow.spacing = 0
+        subRow.alignment = .firstBaseline
+        nowSubRow = subRow
+        let info = NSStackView(views: [nowLabel, subRow])
         info.orientation = .vertical
         info.alignment = .leading
         info.spacing = 1
@@ -596,7 +612,7 @@ extension AppDelegate {
         infoW.isActive = true
         info.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
         nowLabel.widthAnchor.constraint(equalTo: info.widthAnchor).isActive = true
-        nowSub.widthAnchor.constraint(equalTo: info.widthAnchor).isActive = true
+        subRow.widthAnchor.constraint(equalTo: info.widthAnchor).isActive = true
 
         let prev = iconButton("backward.fill", size: 14, action: #selector(prevTrack), tip: "Попередній трек (⌃↑)")
         playButton = iconButton("play.fill", size: 20, action: #selector(togglePlay), tip: "Грати / пауза (пробіл)")
@@ -616,7 +632,7 @@ extension AppDelegate {
         timeLabel.alignment = .right
         timeLabel.widthAnchor.constraint(equalToConstant: 88).isActive = true
 
-        loveButton = iconButton("heart", size: 15, action: #selector(toggleLove), tip: "Лайк на Last.fm")
+        loveButton = iconButton("heart", size: 15, action: #selector(toggleLove), tip: "Лайк")
         randomButton = iconButton("dice", size: 15, action: #selector(jumpToRandom),
                                   tip: "Перейти до випадкового треку з поточного списку")
         stopOnceButton = iconButton("stop.circle", size: 16, action: #selector(stopOnceToggled),
@@ -868,20 +884,23 @@ extension AppDelegate {
     }
 
     func updateFmStatus() {
-        let fm = LastFM.shared
+        let fm = FmServer.shared
         guard fm.isEnabled else { fmButton.isHidden = true; return }
-        if let kp = fm.keyProblem {
-            setPill(fmButton, color: .systemOrange, text: "Last.fm: потрібен API-ключ",
-                    tip: kp + "\nПлейкаунти й лайки не підтягуються, доки в Налаштування → Last.fm не вказано власний "
-                        + "API key/secret (last.fm/api/account/create). Клік — відкрити налаштування.")
-        } else if fm.authFailed {
-            setPill(fmButton, color: .systemRed, text: "Last.fm: вхід не вдався",
-                    tip: "Last.fm не прийняв логін/пароль. Клік — відкрити налаштування.")
-        } else if fm.everOK {
-            setPill(fmButton, color: .systemGreen, text: "Last.fm",
-                    tip: "Last.fm на зв'язку: скроблінг, лайки й плейкаунт оновлюються при старті кожного треку.")
-        } else {
-            setPill(fmButton, color: .systemGray, text: "Last.fm", tip: "Last.fm: ще не було запитів.")
+        let pending = fm.pendingCount
+        let q = pending > 0 ? " · черга: \(pending)" : ""
+        switch fm.status {
+        case .authFailed:
+            setPill(fmButton, color: .systemRed, text: "FM: токен не прийнято" + q,
+                    tip: "Сервер статистики відхилив токен (401). Клік — відкрити налаштування.")
+        case .unreachable:
+            setPill(fmButton, color: .systemOrange, text: "FM: сервер недоступний" + q,
+                    tip: "Скроблінг і лайки чекають у черзі й підуть, коли сервер відповість (повтор кожні 5 хв).")
+        case .ok:
+            setPill(fmButton, color: pending > 0 ? .systemYellow : .systemGreen, text: "FM" + q,
+                    tip: pending > 0 ? "Є \(pending) подій у черзі на відправку."
+                                     : "Сервер статистики на зв'язку: скроблінг, лайки й плейкаунти синхронізовано.")
+        case .idle:
+            setPill(fmButton, color: .systemGray, text: "FM" + q, tip: "Сервер статистики: ще не було запитів.")
         }
     }
 

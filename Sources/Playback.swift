@@ -1,5 +1,5 @@
 // Playback: what is in the player (`nowPlaying`), transport, play order,
-// Last.fm calls tied to a track, and the system Now Playing info.
+// FM server calls tied to a track, and the system Now Playing info.
 
 import AppKit
 import AVFoundation
@@ -55,14 +55,16 @@ extension AppDelegate {
             if self.sessionReady, !self.terminating { Config.shared.wasPlaying = playing }
             guard playing, let t = self.nowPlaying else { return }
             if self.playStartTime == nil { self.playStartTime = Date() }
-            if !self.nowAnnounced, LastFM.shared.isEnabled, !t.artist.isEmpty {
+            if !self.nowAnnounced, FmServer.shared.isEnabled, !t.artist.isEmpty {
                 self.nowAnnounced = true
-                LastFM.shared.updateNowPlaying(artist: t.artist, title: t.title)
+                FmServer.shared.updateNowPlaying(artist: t.artist, title: t.title,
+                                                 album: t.album, duration: Int(t.duration))
             }
         }
         player.onFailed = { [weak self] msg in
             guard let self, self.nowPlaying != nil else { return }
             self.playbackFailedAt = Config.shared.lastTrackPos
+            self.nowArtistLink.isHidden = true; self.nowAlbumLink.isHidden = true; self.nowDash.isHidden = true
             self.nowSub.stringValue = "⚠︎ не вдалося відкрити: \(msg)"
             self.nowSub.textColor = .systemRed
             self.updatePlayButton()
@@ -167,7 +169,7 @@ extension AppDelegate {
         updatePlayButton()
         reloadTableKeepingSelection()   // the now-playing marker moves
         startLyrics(for: t)
-        refreshLastFM(for: t)
+        refreshFmInfo(for: t)
     }
 
     func playRow(_ row: Int) {
@@ -273,16 +275,16 @@ extension AppDelegate {
         Config.shared.volume = player.volume
     }
 
-    // MARK: Last.fm for the track in the player
+    // MARK: FM stats for the track in the player
 
-    /// every start pulls the fresh playcount / love state from Last.fm
-    func refreshLastFM(for t: Track) {
+    /// every start shows the playcount / love state (local cache, server when unknown)
+    func refreshFmInfo(for t: Track) {
         updateLoveButton(t.loved == true)
-        loveButton.isEnabled = LastFM.shared.isEnabled && !t.artist.isEmpty
-        guard LastFM.shared.isEnabled, !t.artist.isEmpty else { return }
+        loveButton.isEnabled = FmServer.shared.isEnabled && !t.artist.isEmpty
+        guard FmServer.shared.isEnabled, !t.artist.isEmpty else { return }
         let key = trackKey(t)
         Task {
-            if let info = await LastFM.shared.info(for: t, force: true) {
+            if let info = await FmServer.shared.info(for: t) {
                 self.applyFmStats(key: key, playcount: info.playcount, loved: info.loved)
             }
         }
@@ -296,10 +298,10 @@ extension AppDelegate {
     func loveTrack(_ t: Track) {
         let target = !(t.loved ?? false)
         let key = trackKey(t)
-        LastFM.shared.setLoved(t, loved: target) { [weak self] ok in
+        FmServer.shared.setLoved(t, loved: target) { [weak self] ok in
             guard let self else { return }
             guard ok else {
-                self.aiStatus.stringValue = "✗ Last.fm не прийняв лайк" + (LastFM.shared.keyProblem.map { " (\($0))" } ?? "")
+                self.aiStatus.stringValue = "✗ лайк не збережено: вимкнено статистику або немає токена"
                 return
             }
             let pc = self.lib.tracks.first { self.trackKey($0) == key }?.playcount ?? t.playcount
@@ -311,11 +313,15 @@ extension AppDelegate {
 
     func showNowPlaying(_ t: Track) {
         nowLabel.title = t.title.isEmpty ? "—" : t.title
-        var sub = t.artist
-        if !t.album.isEmpty { sub += sub.isEmpty ? t.album : " — \(t.album)" }
-        if let pc = t.playcount, pc > 0 { sub += "  ·  \(pc) прослух." }
         if playbackFailedAt == nil {
-            nowSub.stringValue = sub
+            nowArtistLink.text = t.artist
+            nowAlbumLink.text = t.album
+            nowArtistLink.isEnabled = !t.artist.isEmpty
+            nowAlbumLink.isEnabled = !t.artist.isEmpty
+            nowDash.isHidden = t.artist.isEmpty || t.album.isEmpty
+            var tail = ""
+            if let pc = t.playcount, pc > 0 { tail = (t.artist.isEmpty && t.album.isEmpty ? "" : "  ·  ") + "\(pc) прослух." }
+            nowSub.stringValue = tail
             nowSub.textColor = .secondaryLabelColor
         }
         window.title = t.title.isEmpty ? "FooBar Swift" : t.title

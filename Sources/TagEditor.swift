@@ -526,8 +526,6 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
     private var fmLabel: NSTextField?
     private var fmLoveButton: NSButton?
     private var fmReadButton: NSButton?
-    private var fmApplyButton: NSButton?
-    private var fmSuggestion: LastFM.Match?
     private var fmLoved = false
     private var currentTrack: Track?
     private var loadSeq = 0
@@ -616,10 +614,10 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
     }
     private var loadingSameTrack = false
 
-    // MARK: Last.fm row
+    // MARK: FM stats row
 
     private func showFm(playcount: Int?, loved: Bool?, note: String) {
-        let on = LastFM.shared.isEnabled
+        let on = FmServer.shared.isEnabled
         fmReadButton?.isEnabled = on
         fmLoveButton?.isEnabled = on && playcount != nil
         fmLoved = loved == true
@@ -629,48 +627,33 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
         fmLabel?.stringValue = pc + (fmLoved ? " ♥" : "") + (note.isEmpty ? "" : "  · \(note)")
     }
 
-    /// stats for what's in the fields right now (not necessarily saved);
-    /// also looks for the track under a swapped/corrected name
+    /// stats for what's in the fields right now (not necessarily saved):
+    /// local cache first, then the server
     @objc private func readFm() {
-        guard LastFM.shared.isEnabled else { showFm(playcount: nil, loved: nil, note: ""); return }
+        guard FmServer.shared.isEnabled else { showFm(playcount: nil, loved: nil, note: ""); return }
         let a = get("artist"), t = get("title")
         guard !a.isEmpty, !t.isEmpty else { return }
         let seq = loadSeq
-        fmApplyButton?.isHidden = true
-        fmSuggestion = nil
-        fmLabel?.stringValue = "Last.fm: шукаю…"
+        if let c = FmCache.shared.get(artist: a, title: t), let pc = c.playcount {
+            showFm(playcount: pc, loved: c.loved, note: "")
+        } else {
+            fmLabel?.stringValue = "шукаю…"
+        }
         Task { @MainActor in
-            await LastFM.shared.login()
-            let r = await LastFM.shared.bestMatch(artist: a, title: t)
+            let r = await FmServer.shared.lookup(artist: a, title: t)
             guard seq == self.loadSeq, a == self.get("artist"), t == self.get("title") else { return }
-            if let e = r.exact {
-                self.showFm(playcount: e.playcount, loved: e.loved, note: "")
-            } else if let kp = LastFM.shared.keyProblem {
-                // API refused: fall back to what the local cache remembers
+            if let r {
+                // queued scrobbles/loves aren't on the server yet: keep the higher local value
                 let c = FmCache.shared.get(artist: a, title: t)
-                self.showFm(playcount: c?.playcount, loved: c?.loved,
-                            note: (c == nil ? "" : "з кешу · ") + "✗ ключ API потребує Last.fm Pro")
-                self.fmLabel?.toolTip = kp + "\nНалаштування → Last.fm: вкажи власний API key."
-            } else if let err = LastFM.shared.lastError, err.code != 6 {
-                self.showFm(playcount: nil, loved: nil, note: "✗ помилка \(err.code): \(err.message)")
+                let queued = FmCache.shared.pendingCount() > 0
+                let pc = queued ? max(r.playcount, c?.playcount ?? 0) : r.playcount
+                self.showFm(playcount: pc, loved: queued ? (c?.loved ?? r.loved) : r.loved, note: "")
+            } else if let c = FmCache.shared.get(artist: a, title: t), c.playcount != nil {
+                self.showFm(playcount: c.playcount, loved: c.loved, note: "з кешу · сервер недоступний")
             } else {
-                self.showFm(playcount: nil, loved: nil, note: "трек не знайдено на Last.fm")
-            }
-            if let b = r.better {
-                self.fmSuggestion = b
-                self.fmApplyButton?.title = "→ \(b.artist) — \(b.title): \(b.playcount)\(b.loved ? " ♥" : "")"
-                self.fmApplyButton?.toolTip = "Так цей трек записаний у вашому Last.fm. Підставити в поля (потім Зберегти)"
-                self.fmApplyButton?.isHidden = false
+                self.showFm(playcount: nil, loved: nil, note: "немає даних (сервер недоступний?)")
             }
         }
-    }
-
-    @objc private func applyFmSuggestion() {
-        guard let b = fmSuggestion else { return }
-        set("artist", b.artist); set("title", b.title)
-        fmApplyButton?.isHidden = true
-        fmSuggestion = nil
-        showFm(playcount: b.playcount, loved: b.loved, note: "незбережено")
     }
 
     @objc private func swapArtistTitle() {
@@ -684,10 +667,10 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
         probe.artist = get("artist"); probe.title = get("title")
         let target = !fmLoved
         fmLoveButton?.isEnabled = false
-        LastFM.shared.setLoved(probe, loved: target) { [weak self] ok in
+        FmServer.shared.setLoved(probe, loved: target) { [weak self] ok in
             guard let self else { return }
             self.fmLoveButton?.isEnabled = true
-            guard ok else { self.statusLabel?.stringValue = "✗ Last.fm не прийняв лайк"; return }
+            guard ok else { self.statusLabel?.stringValue = "✗ лайк не збережено (статистику вимкнено)"; return }
             self.fmLoved = target
             self.fmLoveButton?.title = target ? "♥" : "♡"
             let pc = FmCache.shared.get(artist: probe.artist, title: probe.title)?.playcount
@@ -738,7 +721,7 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
         g1.addRow(with: [pathLbl, pf])
         g1.column(at: 1).xPlacement = .fill
 
-        // Last.fm row: stats + love + re-read + "found it under another name"
+        // FM row: stats + love + re-read
         func small(_ title: String, _ sel: Selector, _ tip: String) -> NSButton {
             let b = NSButton(title: title, target: self, action: sel)
             b.bezelStyle = .rounded
@@ -747,22 +730,19 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
             b.toolTip = tip
             return b
         }
-        let fmTitle = NSTextField(labelWithString: "Last.fm:")
+        let fmTitle = NSTextField(labelWithString: "Статистика:")
         fmTitle.font = .systemFont(ofSize: 11, weight: .semibold)
         let fl = NSTextField(labelWithString: "—")
         fl.font = .systemFont(ofSize: 11)
         fl.lineBreakMode = .byTruncatingTail
         fl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         fmLabel = fl
-        fmLoveButton = small("♡", #selector(toggleLove), "Лайкнути / зняти лайк на Last.fm")
-        fmReadButton = small("Прочитати Last.fm", #selector(readFm),
+        fmLoveButton = small("♡", #selector(toggleLove), "Лайкнути / зняти лайк")
+        fmReadButton = small("Оновити", #selector(readFm),
                              "Підтягнути плейкаунт і лайк для артиста/назви з полів")
         let swap = small("⇄ Артист ↔ Назва", #selector(swapArtistTitle), "Поміняти артиста і назву місцями")
         let fmRow = NSStackView(views: [fmTitle, fl, fmLoveButton!, fmReadButton!, swap])
         fmRow.spacing = 6
-        let apply = small("", #selector(applyFmSuggestion), "")
-        apply.isHidden = true
-        fmApplyButton = apply
 
         let lyrLabel = NSTextField(labelWithString: "Лірика (USLT)")
         lyrLabel.font = .systemFont(ofSize: 11)
@@ -785,7 +765,7 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
         let save = NSButton(title: "Зберегти", target: self, action: #selector(saveTapped))
         save.bezelStyle = .rounded
         save.keyEquivalent = "\r"
-        save.toolTip = "Записати теги у файл і оновити плейлист та статистику Last.fm"
+        save.toolTip = "Записати теги у файл і оновити плейлист та статистику"
         saveButton = save
         let status = NSTextField(labelWithString: "")
         status.font = .systemFont(ofSize: 11)
@@ -793,7 +773,7 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel = status
         let btnRow = NSStackView(views: [save, status])
-        for sub in [g1, g2, fmRow, apply, lyrLabel, lscroll, btnRow] as [NSView] {
+        for sub in [g1, g2, fmRow, lyrLabel, lscroll, btnRow] as [NSView] {
             sub.translatesAutoresizingMaskIntoConstraints = false
             v.addSubview(sub)
         }
@@ -807,10 +787,7 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
             fmRow.topAnchor.constraint(equalTo: g2.bottomAnchor, constant: 10),
             fmRow.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 16),
             fmRow.trailingAnchor.constraint(lessThanOrEqualTo: v.trailingAnchor, constant: -16),
-            apply.topAnchor.constraint(equalTo: fmRow.bottomAnchor, constant: 4),
-            apply.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 16),
-            apply.trailingAnchor.constraint(lessThanOrEqualTo: v.trailingAnchor, constant: -16),
-            lyrLabel.topAnchor.constraint(equalTo: apply.bottomAnchor, constant: 8),
+            lyrLabel.topAnchor.constraint(equalTo: fmRow.bottomAnchor, constant: 10),
             lyrLabel.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 16),
             lscroll.topAnchor.constraint(equalTo: lyrLabel.bottomAnchor, constant: 4),
             lscroll.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 16),
@@ -846,10 +823,10 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
             guard seq == self.loadSeq else { return }
             self.window?.title = "Теги: \(vals.artist) — \(vals.title)"
             self.currentTrack = refreshed ?? t
-            guard let nt = refreshed, LastFM.shared.isEnabled, !nt.artist.isEmpty else {
+            guard let nt = refreshed, FmServer.shared.isEnabled, !nt.artist.isEmpty else {
                 self.setBusy(false, "✓ збережено"); return
             }
-            self.setBusy(false, "✓ збережено · Last.fm…")
+            self.setBusy(false, "✓ збережено · статистика…")
             app.refreshFmStats(for: nt) { [weak self] info in
                 guard let self, seq == self.loadSeq else { return }
                 if let info {

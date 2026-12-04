@@ -153,6 +153,11 @@ extension AppDelegate: NSTableViewDataSource, NSTableViewDelegate {
             return v
         }()
         rv.label.stringValue = folder
+        rv.onInfo = { [weak self, weak rv, weak tv] in
+            guard let self, let rv, let tv else { return }
+            let r = tv.row(for: rv)
+            if r >= 0 { self.showGroupInfo(row: r) }
+        }
         return rv
     }
 
@@ -217,9 +222,23 @@ extension AppDelegate: NSTableViewDataSource, NSTableViewDelegate {
 /// folder header row: a normal-height row with the folder name over all columns
 final class GroupRowView: NSTableRowView {
     let label = NSTextField(labelWithString: "")
+    /// "ⓘ" at the right end: album info popup
+    var onInfo: (() -> Void)?
+
+    @objc private func infoTapped() { onInfo?() }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        let infoBtn = NSButton(image: UI.symbol("info.circle", 12), target: self, action: #selector(infoTapped))
+        infoBtn.isBordered = false
+        infoBtn.contentTintColor = .secondaryLabelColor
+        infoBtn.toolTip = "Інформація про альбом"
+        infoBtn.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(infoBtn)
+        NSLayoutConstraint.activate([
+            infoBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            infoBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
         let icon = NSImageView(image: UI.symbol("folder.fill", 11))
         icon.contentTintColor = .tertiaryLabelColor
         label.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -233,7 +252,7 @@ final class GroupRowView: NSTableRowView {
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -40),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }

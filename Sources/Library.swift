@@ -11,8 +11,8 @@ struct Track: Codable {
     var duration: TimeInterval
     var remotePath: String? // sftp path when the source is the server
     var folder: String      // grouping header (album folder)
-    var playcount: Int?     // last.fm scrobbles, filled lazily
-    var loved: Bool?        // last.fm love state, filled lazily
+    var playcount: Int?     // FM server playcount, filled lazily
+    var loved: Bool?        // FM server love state, filled lazily
     var lyrics: String?     // lyrics embedded in file tags (USLT/LYRICS)
 
     var isRemote: Bool { remotePath != nil }
@@ -65,10 +65,14 @@ final class Library {
 
     func hydrateStatsFromCache() {
         var map: [String: (Int, Bool)] = [:]
-        for r in FmCache.shared.all() { map[r.artist + "\u{1}" + r.title] = (r.playcount, r.loved) }
+        for r in FmCache.shared.all() {
+            let k = r.artist.lowercased() + "\u{1}" + cleanQueryTitle(r.title).lowercased()
+            if let old = map[k] { map[k] = (max(old.0, r.playcount), old.1 || r.loved) }
+            else { map[k] = (r.playcount, r.loved) }
+        }
         guard !map.isEmpty else { return }
         for i in tracks.indices {
-            guard let s = map[tracks[i].artist + "\u{1}" + tracks[i].title] else { continue }
+            guard let s = map[tracks[i].artist.lowercased() + "\u{1}" + cleanQueryTitle(tracks[i].title).lowercased()] else { continue }
             if tracks[i].playcount == nil { tracks[i].playcount = s.0 }
             if tracks[i].loved == nil { tracks[i].loved = s.1 }
         }
@@ -128,7 +132,7 @@ final class Library {
         guard let data = try? Data(contentsOf: snapshotURL),
               let snap = try? JSONDecoder().decode(Snapshot.self, from: data),
               snap.dirs == dirs, !snap.tracks.isEmpty else { return nil }
-        // stats come from the Last.fm cache, not from a stale snapshot
+        // stats come from the FM cache, not from a stale snapshot
         return snap.tracks.map { var t = $0; t.playcount = nil; t.loved = nil; return t }
     }
 

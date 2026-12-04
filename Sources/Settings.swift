@@ -1,4 +1,4 @@
-// Settings window — Бібліотека / Лірика / Last.fm.
+// Settings window — Бібліотека / Лірика / AI / Статистика.
 
 import AppKit
 
@@ -14,47 +14,16 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var lyricsCheck: NSButton!
     private var lastfmCheck: NSButton!
     private var groupsCheck: NSButton!
-    private var userField: NSTextField!
-    private var passField: NSSecureTextField!
-    private var fmKeyField: NSTextField!
-    private var fmSecretField: NSSecureTextField!
+    private var serverField: NSTextField!
+    private var tokenField: NSSecureTextField!
     private var statusLabel: NSTextField!
-    private var importBar: NSProgressIndicator!
-    private var importLabel: NSTextField!
-    private var importCancelBtn: NSButton!
-    private var importObs: NSObjectProtocol?
 
     func show(tab: Int = 0) {
         if window == nil { build() }
-        if importObs == nil {
-            importObs = NotificationCenter.default.addObserver(
-                forName: AppDelegate.fmImportProgress, object: nil, queue: .main) { [weak self] note in
-                Task { @MainActor in self?.importProgress(note.userInfo ?? [:]) }
-            }
-        }
         (window!.contentView as? NSTabView)?.selectTabViewItem(at: tab)
         reloadDirs()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-    }
-
-    private func importProgress(_ info: [AnyHashable: Any]) {
-        let done = info["done"] as? Int ?? 0
-        let total = info["total"] as? Int ?? 0
-        let finished = info["finished"] as? Bool ?? false
-        let cancelled = info["cancelled"] as? Bool ?? false
-        importBar.isHidden = total == 0 || finished || cancelled
-        importCancelBtn.isEnabled = !finished && !cancelled && total > 0
-        if cancelled {
-            importLabel.stringValue = "імпорт скасовано (\(done) з \(total))"
-        } else if finished, let kp = LastFM.shared.keyProblem {
-            importLabel.stringValue = "✗ зупинено: \(kp)"
-        } else if finished {
-            importLabel.stringValue = "✓ імпортовано \(done) треків"
-        } else if total > 0 {
-            importBar.doubleValue = Double(done) * 100 / Double(total)
-            importLabel.stringValue = "\(done) / \(total)  (\(Int(Double(done) * 100 / Double(total)))%)"
-        }
     }
 
     private func build() {
@@ -183,56 +152,38 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         aiTab.view = aiView
         tabs.addTabViewItem(aiTab)
 
-        // --- Last.fm tab
+        // --- Статистика tab (own FM server)
         let fmTab = NSTabViewItem(identifier: "fm")
-        fmTab.label = "Last.fm"
+        fmTab.label = "Статистика"
         let fmView = NSView()
         lastfmCheck = NSButton(checkboxWithTitle: "Скроблінг, лайки, кількість прослуховувань",
                                target: nil, action: nil)
-        lastfmCheck.state = Config.shared.lastfmEnabled ? .on : .off
-        userField = NSTextField(string: Config.shared.lastfmUser)
-        userField.placeholderString = "username"
-        passField = NSSecureTextField(string: Config.shared.lastfmPassword)
-        passField.placeholderString = "пароль"
+        lastfmCheck.state = Config.shared.fmEnabled ? .on : .off
+        serverField = NSTextField(string: Config.shared.fmServer)
+        serverField.placeholderString = FmServer.defaultBase
+        tokenField = NSSecureTextField(string: Config.shared.fmToken)
+        tokenField.placeholderString = "токен доступу"
         statusLabel = NSTextField(labelWithString: "")
         statusLabel.font = .systemFont(ofSize: 11)
-        let testBtn = NSButton(title: "Перевірити вхід", target: self, action: #selector(testLogin))
+        statusLabel.lineBreakMode = .byTruncatingTail
+        let testBtn = NSButton(title: "Перевірити", target: self, action: #selector(testServer))
         testBtn.bezelStyle = .rounded
-        let fmSave = NSButton(title: "Зберегти", target: self, action: #selector(saveLastfm))
+        let fmSave = NSButton(title: "Зберегти", target: self, action: #selector(saveFm))
         fmSave.bezelStyle = .rounded
-        let importBtn = NSButton(title: "Імпорт статистики (плейкаунти + лайки)",
-                                 target: self, action: #selector(importStats))
-        importBtn.bezelStyle = .rounded
-        importCancelBtn = NSButton(title: "Скасувати", target: self, action: #selector(cancelImport))
-        importCancelBtn.bezelStyle = .rounded
-        importCancelBtn.isEnabled = false
-        importBar = NSProgressIndicator()
-        importBar.style = .bar
-        importBar.isIndeterminate = false
-        importBar.maxValue = 100
-        importBar.translatesAutoresizingMaskIntoConstraints = false
-        importBar.widthAnchor.constraint(equalToConstant: 160).isActive = true
-        importBar.heightAnchor.constraint(equalToConstant: 12).isActive = true
-        importLabel = NSTextField(labelWithString: "")
-        importLabel.font = .systemFont(ofSize: 11)
-        fmKeyField = NSTextField(string: Config.shared.lastfmApiKey)
-        fmKeyField.placeholderString = "порожньо = вбудований ключ (last.fm/api/account/create)"
-        fmSecretField = NSSecureTextField(string: Config.shared.lastfmApiSecret)
-        fmSecretField.placeholderString = "shared secret"
+        let openBtn = NSButton(title: "Відкрити сайт", target: self, action: #selector(openFmSite))
+        openBtn.bezelStyle = .rounded
         let grid = NSGridView(views: [
-            [NSTextField(labelWithString: "User:"), userField],
-            [NSTextField(labelWithString: "Password:"), passField],
-            [NSTextField(labelWithString: "API key:"), fmKeyField],
-            [NSTextField(labelWithString: "Secret:"), fmSecretField],
-            [NSView(), NSStackView(views: [testBtn, fmSave, statusLabel])],
-            [NSView(), NSStackView(views: [importBtn, importCancelBtn, importBar, importLabel])],
+            [NSTextField(labelWithString: "Сервер:"), serverField],
+            [NSTextField(labelWithString: "Токен:"), tokenField],
+            [NSView(), NSStackView(views: [testBtn, fmSave, openBtn])],
+            [NSView(), statusLabel],
         ])
         grid.rowSpacing = 8
         grid.columnSpacing = 8
         grid.translatesAutoresizingMaskIntoConstraints = false
         grid.column(at: 1).xPlacement = .fill
-        userField.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
-        passField.widthAnchor.constraint(equalTo: userField.widthAnchor).isActive = true
+        serverField.widthAnchor.constraint(greaterThanOrEqualToConstant: 330).isActive = true
+        tokenField.widthAnchor.constraint(equalTo: serverField.widthAnchor).isActive = true
         fmView.addSubview(lastfmCheck)
         fmView.addSubview(grid)
         lastfmCheck.translatesAutoresizingMaskIntoConstraints = false
@@ -303,54 +254,29 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         Config.shared.aiModel = aiModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    @objc private func saveLastfm() {
-        Config.shared.lastfmEnabled = lastfmCheck.state == .on
-        Config.shared.lastfmUser = userField.stringValue
-        Config.shared.lastfmPassword = passField.stringValue
-        let k = fmKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sec = fmSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if k != Config.shared.lastfmApiKey || sec != Config.shared.lastfmApiSecret {
-            Config.shared.lastfmApiKey = k
-            Config.shared.lastfmApiSecret = sec
-            LastFM.shared.resetAuth()
-        }
+    @objc private func saveFm() {
+        Config.shared.fmEnabled = lastfmCheck.state == .on
+        Config.shared.fmServer = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        Config.shared.fmToken = tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         statusLabel.stringValue = ""
+        AppDelegate.shared?.updateFmStatus()
+        Task { await FmServer.shared.flush() }
     }
 
-    @objc private func testLogin() {
-        saveLastfm()
+    @objc private func testServer() {
+        saveFm()
         statusLabel.stringValue = "перевірка…"
         Task {
-            let ok = await LastFM.shared.login()
-            if let kp = await LastFM.shared.checkKey() {
-                statusLabel.stringValue = "✗ \(kp)"
-                statusLabel.toolTip = kp
+            if let why = await FmServer.shared.check() {
+                statusLabel.stringValue = "✗ \(why)"
             } else {
-                statusLabel.stringValue = ok ? "✓ вхід успішний" : "✗ не вдалось (перевір логін/пароль)"
+                statusLabel.stringValue = "✓ з'єднання та токен у порядку"
             }
         }
     }
 
-    @objc private func importStats() {
-        saveLastfm()
-        statusLabel.stringValue = ""
-        importLabel.stringValue = "вхід…"
-        AppDelegate.shared?.startFullImport()
-    }
-
-    @objc private func cancelImport() {
-        AppDelegate.shared?.importCancel = true
-        importLabel.stringValue = "скасовую…"
-    }
-
-    @objc private func importLoved() {
-        saveLastfm()
-        statusLabel.stringValue = "імпорт…"
-        Task {
-            let n = await LastFM.shared.importLoved()
-            statusLabel.stringValue = "✓ імпортовано \(n) лайкнутих треків"
-            Task { @MainActor in AppDelegate.shared?.applyFilter() }
-        }
+    @objc private func openFmSite() {
+        if let u = URL(string: FmServer.shared.baseURL) { NSWorkspace.shared.open(u) }
     }
 
     // MARK: table

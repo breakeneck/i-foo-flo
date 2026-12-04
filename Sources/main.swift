@@ -43,6 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     var table: NSTableView!
     var search: NSSearchField!
     var nowLabel: NSButton!
+    var nowArtistLink: LinkButton!
+    var nowAlbumLink: LinkButton!
+    var nowDash: NSTextField!
+    var nowSubRow: NSStackView!
     var seekSlider: NSSlider!
     var volSlider: NSSlider!
     var timeLabel: NSTextField!
@@ -78,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     var treeMinWidth: NSLayoutConstraint?
     var treeRestoring = false
     var playbackFailedAt: TimeInterval?   // the stream died at this position
-    var nowAnnounced = false              // "now playing" sent to Last.fm for this track
+    var nowAnnounced = false              // "now playing" sent to the FM server for this track
     var nowArtwork: NSImage?
     var pillWidths: [ObjectIdentifier: NSLayoutConstraint] = [:]
     var lyricsText: NSTextView!
@@ -209,92 +213,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
 
 
 
-    // MARK: last.fm
+    // MARK: FM server
 
-    // background: fill playcount/loved for the whole library, 1 track per ~1.1s,
-    // results live in the SQLite cache so this runs once a week per track
-    // MARK: Last.fm import (playcounts + loved) — background, cancellable, progress
-    static let fmImportProgress = Notification.Name("FmImportProgress")
-    var importRunning = false
-    var importCancel = false
-    private var importSeq = 0
-
-    func publishImport(done: Int, total: Int, finished: Bool) {
-        NotificationCenter.default.post(name: Self.fmImportProgress, object: nil,
-            userInfo: ["done": done, "total": total, "finished": finished,
-                       "cancelled": importCancel])
+    /// launch: import local history once, flush the offline queue, pull server stats
+    func startFmSync() {
+        let fm = FmServer.shared
+        fm.onStatsPulled = { [weak self] in
+            guard let self else { return }
+            // server is the truth: overwrite what the library shows
+            for i in self.lib.tracks.indices {
+                self.lib.updateStats(at: i, playcount: nil, loved: nil)
+            }
+            self.lib.hydrateStatsFromCache()
+            self.applyFilter()
+            if let t = self.nowPlaying { self.showNowPlaying(self.lib.tracks.first { self.trackKey($0) == self.trackKey(t) } ?? t) }
+        }
+        fm.startFlushTimer()
+        Task { @MainActor in await fm.syncOnLaunch() }
     }
 
-    func startFullImport() {
-        importSeq += 1
-        let seq = importSeq
-        importCancel = false
-        guard LastFM.shared.isEnabled else { return }
-        importRunning = true
-        publishImport(done: 0, total: 0, finished: false)
-        Task { @MainActor in
-            await LastFM.shared.login()
-            await self.runImport(seq: seq, force: true)
-        }
-    }
-
-    @MainActor
-    func runImport(seq: Int, force: Bool) async {
-        let targets = lib.tracks.indices.filter {
-            !lib.tracks[$0].artist.isEmpty
-                && (force || FmCache.shared.needsLookup(artist: lib.tracks[$0].artist,
-                                                        title: lib.tracks[$0].title))
-        }
-        let total = targets.count
-        var done = 0
-        var fails = 0
-        publishImport(done: 0, total: total, finished: false)
-        for i in targets {
-            guard seq == importSeq, !importCancel else { break }
-            if let info = await LastFM.shared.info(for: lib.tracks[i], force: force) {
-                lib.updateStats(at: i, playcount: info.playcount, loved: info.loved)
-                fails = 0
-            } else {
-                fails += 1
-            }
-            done += 1
-            if done % 15 == 0 {
-                publishImport(done: done, total: total, finished: false)
-                applyFilter()
-            }
-            // rate-limit / network trouble → back off instead of hammering
-            // the key itself is refused → every further call fails; stop instead
-            // of hammering (and never mark tracks "unknown" because of it)
-            if let kp = LastFM.shared.keyProblem {
-                print("fm backfill stopped: \(kp)")
-                break
-            }
-            if fails >= 3 {
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                fails = 0
-            }
-            try? await Task.sleep(nanoseconds: 1_100_000_000)
-        }
-        applyFilter()
-        if seq == importSeq { importRunning = false }
-        publishImport(done: done, total: total,
-                      finished: seq == importSeq && !importCancel)
-    }
-
-    func startBackfill() {
-        importSeq += 1
-        let seq = importSeq
-        importCancel = false
-        guard LastFM.shared.isEnabled else { return }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)   // let the scan settle
-            guard seq == self.importSeq else { return }
-            self.importRunning = true
-            self.publishImport(done: 0, total: 0, finished: false)
-            await LastFM.shared.login()
-            await self.runImport(seq: seq, force: false)
-        }
-    }
     func scrobbleIfNeeded() {
         guard let t = currentTrack(), let start = playStartTime,
               t.duration > 0, playedSeconds >= min(t.duration * 0.5, 240),
@@ -311,7 +248,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             filtered[i].playcount = newPc
         }
         reloadTableKeepingSelection()
-        LastFM.shared.scrobble(artist: t.artist, title: t.title, album: t.album, start: start)
+        FmServer.shared.scrobble(artist: t.artist, title: t.title, album: t.album, start: start,
+                                 duration: Int(t.duration))
     }
 
 
@@ -321,6 +259,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     var ctxQueueItem: NSMenuItem?
     var ctxPropsItem: NSMenuItem?
     var ctxLoveItem: NSMenuItem?
+    var ctxArtistItem: NSMenuItem?
+    var ctxAlbumItem: NSMenuItem?
     var ctxDeleteItem: NSMenuItem?
     var ctxRenameItem: NSMenuItem?
     var treeRenameItem: NSMenuItem?
@@ -519,8 +459,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         ctxEditItem?.isEnabled = has
         ctxQueueItem?.isEnabled = has
         ctxPropsItem?.isEnabled = has
-        ctxLoveItem?.isEnabled = has && LastFM.shared.isEnabled
+        ctxLoveItem?.isEnabled = has && FmServer.shared.isEnabled
         ctxDeleteItem?.isEnabled = has
+        ctxArtistItem?.isEnabled = ctxTrack().map { !$0.artist.isEmpty } ?? false
+        ctxAlbumItem?.isEnabled = ctxTrack().map { !$0.artist.isEmpty && !$0.album.isEmpty } ?? false
         ctxRenameItem?.isEnabled = has
     }
 
@@ -584,7 +526,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         return updated
     }
 
-    /// push Last.fm stats for one file into library, table and now-playing UI
+    /// push FM stats for one file into library, table and now-playing UI
     func applyFmStats(key: String, playcount: Int?, loved: Bool?) {
         for i in lib.tracks.indices where trackKey(lib.tracks[i]) == key {
             lib.updateStats(at: i, playcount: playcount, loved: loved)
@@ -601,18 +543,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         reloadTableKeepingSelection()
     }
 
-    /// Force a Last.fm track.getInfo for the (renamed) track and push the
-    /// playcount/love into the cache, library, table and now-playing state.
+    /// Re-read stats for the (renamed) track from the server (cache fallback) and push
+    /// the playcount/love into the cache, library, table and now-playing state.
     func refreshFmStats(for t: Track, completion: @escaping @MainActor ((playcount: Int, loved: Bool)?) -> Void) {
-        guard LastFM.shared.isEnabled, !t.artist.isEmpty else { completion(nil); return }
+        guard FmServer.shared.isEnabled, !t.artist.isEmpty else { completion(nil); return }
         let key = trackKey(t)
         Task { @MainActor in
-            await LastFM.shared.login()
-            let info = await LastFM.shared.info(for: t, force: true)
+            let info = await FmServer.shared.info(for: t, force: true)
             if let info { applyFmStats(key: key, playcount: info.playcount, loved: info.loved) }
-            // the playing track was renamed → tell Last.fm what's really playing
+            // the playing track was renamed → tell the server what's really playing
             if let cur = currentTrack(), trackKey(cur) == key, player.isPlaying {
-                LastFM.shared.updateNowPlaying(artist: cur.artist, title: cur.title)
+                FmServer.shared.updateNowPlaying(artist: cur.artist, title: cur.title,
+                                                 album: cur.album, duration: Int(cur.duration))
             }
             completion(info)
         }
@@ -704,6 +646,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             a.informativeText = info
             a.runModal()
         }
+    }
+
+    // MARK: FM info popups
+
+    func showArtistInfo(_ artist: String) {
+        guard !artist.isEmpty else { return }
+        FmInfoPanel.shared.show(url: FmServer.shared.artistPage(artist))
+    }
+
+    func showAlbumInfo(artist: String, album: String) {
+        guard !artist.isEmpty, !album.isEmpty else { return }
+        FmInfoPanel.shared.show(url: FmServer.shared.albumPage(artist: artist, album: album))
+    }
+
+    @objc func artistInfoFromMenu() { if let t = ctxTrack() { showArtistInfo(t.artist) } }
+    @objc func albumInfoFromMenu() { if let t = ctxTrack() { showAlbumInfo(artist: t.artist, album: t.album) } }
+    @objc func nowArtistClicked() { if let t = nowPlaying { showArtistInfo(t.artist) } }
+    @objc func nowAlbumClicked() { if let t = nowPlaying { showAlbumInfo(artist: t.artist, album: t.album) } }
+
+    /// group header "ⓘ": album page of the group's first track (folder name if no album tag)
+    func showGroupInfo(row: Int) {
+        guard row + 1 < rows.count, case .track(let fi) = rows[row + 1], fi < filtered.count,
+              case .header(let folder) = rows[row] else { return }
+        let t = filtered[fi]
+        guard !t.artist.isEmpty else { return }
+        let name = t.album.isEmpty ? (folder as NSString).lastPathComponent : t.album
+        showAlbumInfo(artist: t.artist, album: name)
     }
 
     @objc func loveFromMenu() {

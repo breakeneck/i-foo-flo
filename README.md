@@ -23,12 +23,13 @@ open FooBarSwift.app
 - Назви: ID3 (`AVAsset.commonMetadata`), фолбек — ім'я файлу без розширення;
   серверний формат `<Artist>,<Title>.mp3`, префікси `07 - ` і `(1991)` чистяться
 - Тексти пісень: LRCLIB (синхронізовані, авто-скрол) + Genius фолбек, тогл 📜
-- Last.fm: скроблінг, now-playing, love/unlove, **плейкаунти** — все через
-  локальний SQLite-кеш (`~/Library/Application Support/FooBarSwift/fmcache.db`,
-  ревалідація раз на тиждень) + фоновий бекфілл усієї бібліотеки + імпорт
-  лайкнутих (`user.getLovedTracks`)
+- Статистика (власний FM-сервер замість Last.fm): скроблінг, now-playing, love/unlove,
+  **плейкаунти** — локальний SQLite-дзеркало (`fmcache.db`) + офлайн-черга
+  (`pending`, FIFO, повтор кожні ~5 хв), синхронізація зі `/api/stats` при старті,
+  одноразовий імпорт локальної історії; клік по артисту/альбому, ⓘ у заголовку групи
+  та пункти контекстного меню відкривають сторінки сервера у вікні-попапі
 - 🔀 рандомний порядок, ♡ лайк, 📜 тексти, медіа-клавіші + Now Playing
-- Налаштування: бібліотека, ластфм (з кнопкою імпорту лайків), тексти;
+- Налаштування: бібліотека, статистика (URL сервера, токен, перевірка), тексти;
   конфіг імпортується одного разу з `~/dev/foobar-qt/config.json`
 - Рескан / перепід'єднання SSH — контекстне меню таблиці
 
@@ -41,8 +42,9 @@ open FooBarSwift.app
 | `Sources/Library.swift` | скан локальний/SFTP, парсинг назв |
 | `Sources/Sftp.swift` | `ssh` раннер + loopback HTTP-проксі |
 | `Sources/Lyrics.swift` | LRCLIB/Genius, LRC-парсер |
-| `Sources/LastFM.swift` | API v2 (api_sig, authToken-логін) |
-| `Sources/FmCache.swift` | SQLite-кеш статистики |
+| `Sources/FmServer.swift` | клієнт FM-сервера: черга, синк, сторінки |
+| `Sources/FmCache.swift` | SQLite-кеш статистики + офлайн-черга |
+| `Sources/FmInfoPanel.swift` | попап з WKWebView, клікабельні лейбли |
 | `Sources/Settings.swift` | вікно налаштувань |
 | `build.sh` | білд + іконка + стабільний підпис |
 

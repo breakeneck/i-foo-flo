@@ -15,7 +15,7 @@ final class Config {
         guard d.object(forKey: "cfg.imported") == nil else { return }
         if let data = try? Data(contentsOf: URL(fileURLWithPath: pythonPath)),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            for k in ["library_dirs", "volume", "lastfm_username", "lastfm_password",
+            for k in ["library_dirs", "volume",
                       "lyrics_genius_token", "rndOrder"] {
                 if let v = obj[k] { d.set(v, forKey: "cfg.\(k)") }
             }
@@ -31,26 +31,18 @@ final class Config {
         get { d.object(forKey: "cfg.volume") as? Float ?? 1.0 }
         set { d.set(newValue, forKey: "cfg.volume") }
     }
-    var lastfmUser: String {
-        get { d.string(forKey: "cfg.lastfm_username") ?? "" }
-        set { d.set(newValue, forKey: "cfg.lastfm_username") }
+    /// FM server (own scrobble/stats service)
+    var fmServer: String {
+        get { d.string(forKey: "cfg.fm_server") ?? FmServer.defaultBase }
+        set { d.set(newValue, forKey: "cfg.fm_server") }
     }
-    var lastfmPassword: String {
-        get { d.string(forKey: "cfg.lastfm_password") ?? "" }
-        set { d.set(newValue, forKey: "cfg.lastfm_password") }
+    var fmToken: String {
+        get { d.string(forKey: "cfg.fm_token") ?? "" }
+        set { d.set(newValue, forKey: "cfg.fm_token") }
     }
-    /// own Last.fm API account (last.fm/api/account/create); empty = built-in key
-    var lastfmApiKey: String {
-        get { d.string(forKey: "cfg.lastfm_api_key") ?? "" }
-        set { d.set(newValue, forKey: "cfg.lastfm_api_key") }
-    }
-    var lastfmApiSecret: String {
-        get { d.string(forKey: "cfg.lastfm_api_secret") ?? "" }
-        set { d.set(newValue, forKey: "cfg.lastfm_api_secret") }
-    }
-    var lastfmEnabled: Bool {
-        get { d.object(forKey: "cfg.lastfm_enabled") as? Bool ?? true }
-        set { d.set(newValue, forKey: "cfg.lastfm_enabled") }
+    var fmEnabled: Bool {
+        get { d.object(forKey: "cfg.fm_enabled") as? Bool ?? true }
+        set { d.set(newValue, forKey: "cfg.fm_enabled") }
     }
     var geniusToken: String {
         get { d.string(forKey: "cfg.lyrics_genius_token") ?? "" }
@@ -181,15 +173,5 @@ final class Config {
     var queueKeys: [String] {
         get { d.stringArray(forKey: "cfg.queue_keys") ?? [] }
         set { d.set(newValue, forKey: "cfg.queue_keys") }
-    }
-}
-
-// MARK: - MD5 helper (Last.fm api_sig)
-
-import CryptoKit
-
-extension String {
-    var md5hex: String {
-        Insecure.MD5.hash(data: Data(utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

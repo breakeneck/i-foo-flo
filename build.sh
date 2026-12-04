@@ -8,7 +8,7 @@ BIN=$APP/Contents/MacOS/FooBarSwift
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 \
-    -framework AppKit -framework AVFoundation -framework MediaPlayer -framework Network \
+    -framework AppKit -framework AVFoundation -framework MediaPlayer -framework Network -framework WebKit \
     -o "$BIN.tmp" $(ls Sources/*.swift | grep -v makeicon.swift)
 mv "$BIN.tmp" "$BIN"
 

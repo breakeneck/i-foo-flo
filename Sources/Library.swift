@@ -96,11 +96,20 @@ final class Library {
             guard seq == scanSeq else { return }
             // a failed scan (ssh down) must not wipe the snapshot we're showing
             if result.isEmpty && !tracks.isEmpty { print("scan empty, keeping snapshot"); return }
-            tracks = result.sorted {
+            let sorted = result.sorted {
                 let c = $0.folder.localizedCaseInsensitiveCompare($1.folder)
                 if c != .orderedSame { return c == .orderedAscending }
                 return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
             }
+            // nothing changed since the snapshot → no reload, no flicker
+            func sig(_ t: Track) -> String {
+                [t.fullPath, t.title, t.artist, t.album, String(Int(t.duration)), t.lyrics ?? ""].joined(separator: "\u{1}")
+            }
+            if sorted.count == tracks.count, Set(sorted.map(sig)) == Set(tracks.map(sig)) {
+                print("scan: library unchanged")
+                return
+            }
+            tracks = sorted
             onUpdated?()
             saveSnapshot()
         }
@@ -281,9 +290,6 @@ final class Library {
                                    artist: artist, album: album, duration: dur,
                                    remotePath: path, folder: folder,
                                    playcount: nil, loved: nil, lyrics: embeddedLyrics))
-        }
-        for t in outTracks.prefix(3) {
-            print("parsed: artist=[\(t.artist)] title=[\(t.title)] album=[\(t.album)] folder=[\(t.folder)]")
         }
         return outTracks
     }

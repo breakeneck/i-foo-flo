@@ -9,19 +9,10 @@ enum Ssh {
         case failed(String)
         var errorDescription: String? { if case .failed(let m) = self { return m }; return nil }
     }
-    enum State { case online, offline }
-
-    static var status: [String: State] = [:]
-    static var onStatus: (([String: State]) -> Void)?
-
-    private static func setStatus(_ host: String, _ st: State) {
-        status[host] = st
-        DispatchQueue.main.async { onStatus?(status) }
-    }
-
-    static func probe(host: String) async {
-        do { _ = try await run(host: host, command: "true"); setStatus(host, .online) }
-        catch { setStatus(host, .offline) }
+    /// cheap liveness check: nil = reachable, else why not
+    static func check(host: String) async -> String? {
+        do { _ = try await run(host: host, command: "true", timeout: 12); return nil }
+        catch { return error.localizedDescription }
     }
 
     static func runSync(host: String, command: String) throws -> String {
@@ -64,6 +55,11 @@ enum Ssh {
                 }
                 do {
                     try p.run()
+                    // a hung connection must not hang its caller forever
+                    var timedOut = false
+                    let killer = DispatchWorkItem { if p.isRunning { timedOut = true; p.terminate() } }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+                    defer { killer.cancel() }
                     let fh = pipe.fileHandleForReading
                     while true {
                         let chunk = fh.readData(ofLength: 1 << 16)
@@ -72,7 +68,9 @@ enum Ssh {
                     }
                     p.waitUntilExit()
                     errDone.wait()
-                    if p.terminationStatus == 0 {
+                    if timedOut {
+                        cont.resume(throwing: SshError.failed("сервер не відповів за \(Int(timeout)) с"))
+                    } else if p.terminationStatus == 0 {
                         cont.resume(returning: String(decoding: data, as: UTF8.self))
                     } else {
                         // last meaningful stderr lines (skip ssh's port-forward noise)
@@ -86,6 +84,70 @@ enum Ssh {
                 } catch {
                     cont.resume(throwing: error)
                 }
+            }
+        }
+    }
+}
+
+// Connection state per ssh host, kept current by a background loop: checks
+// every 20 s while online, retries with a growing pause while the link is down.
+@MainActor
+final class SshMonitor {
+    static let shared = SshMonitor()
+    enum State: Equatable { case connecting, online, reconnecting(Int) }
+
+    private(set) var states: [String: State] = [:]
+    private(set) var errors: [String: String] = [:]
+    var onChange: (() -> Void)?
+    /// the link came back after being down
+    var onReconnected: ((String) -> Void)?
+    private var loops: [String: Task<Void, Never>] = [:]
+
+    func watch(_ hosts: Set<String>) {
+        for (h, t) in loops where !hosts.contains(h) {
+            t.cancel(); loops[h] = nil; states[h] = nil; errors[h] = nil
+        }
+        for h in hosts where loops[h] == nil { start(h) }
+        onChange?()
+    }
+
+    /// check right now (manual reconnect, or something just failed)
+    func checkNow(_ host: String? = nil) {
+        for h in (host.map { [$0] } ?? Array(loops.keys)) where loops[h] != nil {
+            loops[h]?.cancel()
+            start(h)
+        }
+        onChange?()
+    }
+
+    private func set(_ host: String, _ st: State) {
+        guard states[host] != st else { return }
+        states[host] = st
+        onChange?()
+    }
+
+    private func start(_ host: String) {
+        var attempt = 0
+        if case .reconnecting(let n)? = states[host] { attempt = n } else if states[host] != .online { set(host, .connecting) }
+        loops[host] = Task { [weak self] in
+            while !Task.isCancelled {
+                let err = await Ssh.check(host: host)
+                guard let self, !Task.isCancelled else { return }
+                let pause: Double
+                if let err {
+                    attempt += 1
+                    self.errors[host] = err
+                    self.set(host, .reconnecting(attempt))
+                    pause = min(30, Double(1 + attempt * 2))
+                } else {
+                    let wasDown = attempt > 0
+                    attempt = 0
+                    self.errors[host] = nil
+                    self.set(host, .online)
+                    if wasDown { self.onReconnected?(host) }
+                    pause = 20
+                }
+                try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
             }
         }
     }
@@ -162,7 +224,6 @@ final class StreamProxy {
         let parts = first.split(separator: " ")
         guard parts.count >= 2, parts[0] == "GET", parts[1].hasPrefix("/") else { return }
         let token = String(parts[1].dropFirst().split(separator: "?").first ?? "")
-        print("proxy hit: \(token) range=\(text.lowercased().contains("range:"))")
         guard let entry = streams.object(forKey: token as NSString) else {
             writeAll(cfd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
             return
@@ -174,7 +235,6 @@ final class StreamProxy {
                     let out = try? Ssh.runSync(host: entry.host, command: "stat -c%s \(sqt(entry.path))")
                     size = Int((out ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
                     entry.size = size
-                    print("proxy stat: size=\(size) out=\(out ?? "THREW")")
                 }
 
         // parse Range: bytes=START-[END]
@@ -199,7 +259,8 @@ final class StreamProxy {
 
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        p.arguments = ["-o", "BatchMode=yes", entry.host, remoteCmd]
+        p.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                       "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", entry.host, remoteCmd]
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = Pipe()

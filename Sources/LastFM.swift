@@ -36,7 +36,11 @@ final class LastFM {
     static let keyErrorCodes: Set<Int> = [10, 26, 29, 33]
     private let base = "https://ws.audioscrobbler.com/2.0/"
     private var sessionKey: String?
-    private var authFailed = false
+    private(set) var authFailed = false
+    /// at least one API call went through since launch / the last reset
+    private(set) var everOK = false
+    /// key / login verdict changed (status pill)
+    var onStatus: (() -> Void)?
 
     var isEnabled: Bool {
         Config.shared.lastfmEnabled && !Config.shared.lastfmUser.isEmpty
@@ -69,10 +73,11 @@ final class LastFM {
         guard let obj = await request(method: "POST", params: p),
               let key = obj.pathAny("session", "key") as? String else {
             print("fm login FAILED")
-            authFailed = true
+            if !authFailed { authFailed = true; onStatus?() }
             return false
         }
         sessionKey = key
+        if authFailed { authFailed = false; onStatus?() }
         return true
     }
 
@@ -243,12 +248,17 @@ final class LastFM {
             let msg = obj["message"] as? String ?? ""
             lastError = (code, msg)
             if Self.keyErrorCodes.contains(code) {
+                let was = keyProblem
                 keyProblem = "Last.fm відмовляє API-ключу (помилка \(code): \(msg))"
+                if was == nil { onStatus?() }
             }
             print("fm api error \(obj["error"] ?? "?"): \(obj["message"] ?? "") [\(params["method"] ?? "")]")
             return nil
         }
+        let changed = keyProblem != nil || !everOK
         keyProblem = nil
+        everOK = true
+        if changed { onStatus?() }
         return obj
     }
 
@@ -263,7 +273,7 @@ final class LastFM {
     }
 
     /// forget a cached session/key verdict after the key was changed in settings
-    func resetAuth() { sessionKey = nil; authFailed = false; keyProblem = nil }
+    func resetAuth() { sessionKey = nil; authFailed = false; keyProblem = nil; everOK = false; onStatus?() }
 }
 
 extension Dictionary {

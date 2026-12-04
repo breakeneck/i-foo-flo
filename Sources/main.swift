@@ -10,7 +10,8 @@ final class FolderNode {
     let path: String
     private(set) var children: [FolderNode] = []
     private var index: [String: FolderNode] = [:]
-    init(name: String, path: String) { self.name = name; self.path = path }
+    var icon = "folder"
+    init(name: String, path: String, icon: String = "folder") { self.name = name; self.path = path; self.icon = icon }
     func child(_ n: String, _ p: String) -> FolderNode {
         if let c = index[n] { return c }
         let c = FolderNode(name: n, path: p)
@@ -24,8 +25,7 @@ final class FolderNode {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
-                          NSTableViewDelegate, NSMenuDelegate, NSSearchFieldDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldDelegate {
     static weak var shared: AppDelegate?
 
     let lib = Library()
@@ -53,18 +53,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var randomButton: NSButton!
     var lyricsButton: NSButton!
     var sshButton: NSButton!
+    var fmButton: NSButton!
+    var nowSub: NSTextField!
+    var artView: NSImageView!
+    var treePane: NSView!
+    var treeVisible = true
+    var nowPlaying: Track?            // the track in the player (source of truth, not a row index)
+    var aiSeg: NSSegmentedControl!
+    var searchItem: NSSearchToolbarItem!
+    var lyricsToolbarItem: NSToolbarItem?
+    var treeToolbarItem: NSToolbarItem?
+    var treeMenuItem: NSMenuItem?
+    var lyricsActive: NSRange?        // highlighted line (temporary attributes → no reflow)
+    var transActive: NSRange?
+    var lyricsUserScrollUntil = Date.distantPast   // auto-follow pauses while the user scrolls
+    var layoutApplying = false
+    var sessionRestored = false
+    var sessionReady = false          // restore finished → state may be saved again
+    var sessionTimer: Timer?
+    var lastPosSave = Date.distantPast
+    var toolbarItems: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
+    var termSource: DispatchSourceSignal?
+    var terminating = false
+    var treeMinWidth: NSLayoutConstraint?
+    var treeRestoring = false
+    var playbackFailedAt: TimeInterval?   // the stream died at this position
+    var nowAnnounced = false              // "now playing" sent to Last.fm for this track
+    var nowArtwork: NSImage?
+    var pillWidths: [ObjectIdentifier: NSLayoutConstraint] = [:]
     var lyricsText: NSTextView!
     var lyricsHeader: NSTextField!
     var lyricsScroll: NSScrollView!
     var playlistScroll: NSScrollView!
-    var lyricsPane: NSStackView?
+    var lyricsPane: NSView?
     let queue = QueueController()
     var lyricsMinWidth: NSLayoutConstraint?
     var aiInput: NSTextField!
     var aiAnswer: NSTextView!
     var aiAnswerScroll: NSScrollView!
     var aiStatus: NSTextField!
-    var aiModeButtons: [NSButton] = []      // 💡 / 🌐 / 💬, index = Kind.allCases
     var aiGenButton: NSButton!
     var aiClearButton: NSButton!
     var aiSplit: NSSplitView!
@@ -76,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var aiTransLines = 0          // translation lines aligned 1:1 with the lyric lines
     var wordPopover: NSPopover?   // word click in the lyrics → its translation
     var wordPopLabel: NSTextField?
+    var wordPopRange: NSRange?
     var wordPopWord = ""
     var wordsDict: (src: String, dict: [String: String]) = ("", [:])   // parsed glossary of aiSong
     var lyricsSplit: NSSplitView!
@@ -100,75 +128,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     var playStartTime: Date?
     var playedSeconds: TimeInterval = 0
 
-    func applicationDidFinishLaunching(_ note: Notification) {
-        AppDelegate.shared = self
-        NSApp.setActivationPolicy(.regular)
-        buildMenu()
-        buildUI()
-        wirePlayer()
-        wireQueue()
-        wireMediaKeys()
 
-        lib.onUpdated = { [weak self] in self?.lib.hydrateStatsFromCache(); self?.applyFilter(); self?.restoreSession(); self?.startBackfill(); self?.buildTree() }
-        Ssh.onStatus = { [weak self] _ in self?.updateSshStatus() }
-        lib.scan()
-        startBackfill()
-        let lastImport = UserDefaults.standard.double(forKey: "cfg.fm_loved_imported")
-        if LastFM.shared.isEnabled,
-           Date().timeIntervalSince1970 - lastImport > 7 * 86400 {
-            Task {
-                let n = await LastFM.shared.importLoved()
-                if n > 0 { UserDefaults.standard.set(Date().timeIntervalSince1970,
-                                                     forKey: "cfg.fm_loved_imported") }
-                self.applyFilter()
-            }
-        }
-        Task {
-            for dir in Config.shared.libraryDirs {
-                if let s = parseSftp(dir) { await Ssh.probe(host: s.host) }
-            }
-        }
-
-        player.volume = Config.shared.volume
-        volSlider.doubleValue = Double(player.volume)
-        sortKey = Config.shared.sortKey
-        sortAsc = Config.shared.sortAsc
-        if !Config.shared.searchText.isEmpty { search.stringValue = Config.shared.searchText }
-        orderPopup.selectItem(at: Config.shared.stopAfterMode == "always" ? 2
-                             : (Config.shared.shuffle ? 1 : 0))
-        setLyricsVisible(Config.shared.lyricsEnabled)
-        applyAIMode()
-        DispatchQueue.main.async { self.restoreSplitDividers() }
-        updateSshStatus()
-        isReady = true
-    }
+    func applicationDidFinishLaunching(_ note: Notification) { launch() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
 
-    func applicationWillTerminate(_ n: Notification) {
-        Config.shared.volume = player.volume
-        Config.shared.searchText = search.stringValue
-        Config.shared.folderFilterPath = folderFilter ?? ""
-        Config.shared.treeFilterText = treeSearch.stringValue
-        Config.shared.playlistScrollY = Double(playlistScroll?.contentView.bounds.origin.y ?? 0)
-        // remember which row was selected (not necessarily playing)
-        if let t = track(forRow: table.selectedRow) { Config.shared.selectedTrackKey = trackKey(t) }
-        // remember expanded tree nodes
-        var expanded: [String] = []
-        func walk(_ n: FolderNode) {
-            if outline.isItemExpanded(n) { expanded.append(n.path) }
-            for c in n.sortedChildren { walk(c) }
-        }
-        for r in treeRoots { walk(r) }
-        Config.shared.treeExpanded = expanded
-        if lyricsSplit != nil {
-            Config.shared.splitPos0 = dividerPos(lyricsSplit, 0)
-            if lyricsVisible {
-                Config.shared.splitPos1 = dividerPos(lyricsSplit, 1)
-            }
-        }
-        scrobbleIfNeeded()
-    }
+    func applicationWillTerminate(_ n: Notification) { quitCleanup() }
 
     // MARK: menu
 
@@ -217,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let viewItem = main.addItem(withTitle: "Вигляд", action: nil, keyEquivalent: "")
         let view = NSMenu(title: "Вигляд")
         lyricsMenuItem = view.addItem(withTitle: "Тексти пісень", action: #selector(toggleLyrics), keyEquivalent: "l")
+        treeMenuItem = view.addItem(withTitle: "Бібліотека (бічна панель)", action: #selector(toggleTree), keyEquivalent: "b")
         viewItem.submenu = view
 
         NSApp.mainMenu = main
@@ -238,804 +204,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
     @objc func toggleLyrics() { setLyricsVisible(!lyricsVisible) }
 
-    /// Divider restore is timing-sensitive: setPosition silently no-ops
-    /// until the window has finished its first layout. Apply, verify, retry.
-    func restoreSplitDividers(attempt: Int = 0) {
-        let p0 = Config.shared.splitPos0
-        let p1 = Config.shared.splitPos1
-        let w = lyricsSplit.bounds.width
-        // divider 1 FIRST: moving it redistributes the left panes, so
-        // divider 0 must be pinned afterwards or it drifts
-        if p1 > 0, lyricsVisible {
-            // sanitize a collapsed/poisoned saved position: keep the pane open
-            lyricsSplit.setPosition(p1 < w - 100 ? p1 : w * 0.62, ofDividerAt: 1)
-        }
-        if p0 > 0 { lyricsSplit.setPosition(p0, ofDividerAt: 0) }
-        if lyricsVisible, w > 0, dividerPos(lyricsSplit, 1) >= w - 2, attempt < 10 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                self.restoreSplitDividers(attempt: attempt + 1)
-            }
-        }
-    }
 
     var lyricsMenuItem: NSMenuItem?
 
-    func setLyricsVisible(_ visible: Bool) {
-        lyricsVisible = visible
-        lyricsMinWidth?.isActive = visible   // a hidden pane must be allowed to be 0 wide
-        lyricsScroll?.isHidden = !visible
-        lyricsPane?.isHidden = !visible
-        lyricsButton?.state = visible ? .on : .off
-        lyricsMenuItem?.state = visible ? .on : .off
-        Config.shared.lyricsEnabled = visible
-        if let split = lyricsSplit {
-            // NSSplitView must process the isHidden change BEFORE setPosition,
-            // otherwise setPosition is silently ignored (pane stays collapsed)
-            split.layoutSubtreeIfNeeded()
-            let w = split.bounds.width
-            if visible {
-                // moving divider 1 redistributes the left panes — re-pin
-                // divider 0 afterwards so the tree keeps its width
-                let d0 = dividerPos(split, 0)
-                split.setPosition(w * 0.62, ofDividerAt: 1)
-                split.setPosition(d0, ofDividerAt: 0)
-            } else {
-                split.setPosition(w - 1, ofDividerAt: 1)
-            }
-            // never persist a collapsed divider while the pane is supposed
-            // to be shown — that poisons the saved state and the next
-            // launch restores button=ON with a 0-width pane
-            let d = dividerPos(split, 1)
-            if !visible || d < w - 2 { Config.shared.splitPos1 = d }
-        }
-        if visible, currentTrack() != nil, currentLyrics == nil {
-            if let t = currentTrack() { startLyrics(for: t) }
-        }
-        if visible, aiMode != nil { placeAISplit() }
-    }
 
-    // MARK: SSH status
-
-    func updateSshStatus() {
-        let hosts = Set(Config.shared.libraryDirs.compactMap { parseSftp($0)?.host })
-        guard !hosts.isEmpty else { sshButton.title = ""; return }
-        let states = Ssh.status
-        let offline = hosts.filter { states[$0] != .online }
-        if offline.isEmpty {
-            sshButton.title = "🟢 SSH: \(hosts.joined(separator: ","))"
-        } else {
-            sshButton.title = "🔴 SSH: \(offline.joined(separator: ",")) — реконект"
-        }
-    }
-
-    @objc func sshReconnect() {
-        sshButton.title = "🟡 SSH: під'єднання…"
-        Task {
-            for dir in Config.shared.libraryDirs {
-                if let s = parseSftp(dir) { await Ssh.probe(host: s.host) }
-            }
-            self.updateSshStatus()
-            self.lib.scan()
-        }
-    }
-
-    // MARK: UI
-
-    func buildUI() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 640),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                          backing: .buffered, defer: false)
-        window.title = "FooBar Swift"
-        window.setFrameAutosaveName("MainWindow")
-        window.isRestorable = false
-        window.center()
-
-        let content = NSView(frame: window.contentView!.bounds)
-        content.autoresizingMask = [.width, .height]
-        window.contentView = content
-
-        search = NSSearchField(frame: .zero)
-        search.translatesAutoresizingMaskIntoConstraints = false
-        search.placeholderString = "Пошук…"
-        search.delegate = self
-        search.target = self
-        search.action = #selector(filterChanged)
-
-        table = NSTableView()
-        table.dataSource = self
-        table.delegate = self
-        table.usesAlternatingRowBackgroundColors = true
-        table.doubleAction = #selector(rowDoubleClicked)
-        let cols: [(String, String, CGFloat)] = [
-            ("love", "♥", 30), ("title", "Назва", 280), ("artist", "Артист", 150),
-            ("album", "Альбом", 150), ("dur", "Час", 55), ("plays", "▶", 40),
-            ("path", "Full Path", 420),
-        ]
-        for (id, name, w) in cols {
-            let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-            c.title = name; c.width = w
-            table.addTableColumn(c)
-        }
-        // persist user-dragged column order + widths (must be set after
-        // columns exist with identifiers; restores on next launch)
-        table.autosaveName = "PlaylistColumns"
-        table.autosaveTableColumns = true
-        let menu = NSMenu()
-        menu.addItem(withTitle: "Рескан бібліотеки", action: #selector(rescan), keyEquivalent: "")
-        menu.addItem(withTitle: "Перепід'єднати SSH", action: #selector(sshReconnect), keyEquivalent: "")
-        menu.addItem(withTitle: "Налаштування…", action: #selector(openSettings), keyEquivalent: "")
-        menu.addItem(.separator())
-        ctxEditItem = menu.addItem(withTitle: "Редагувати теги… (⌘E)",
-                                   action: #selector(editTagsFromMenu), keyEquivalent: "e")
-        ctxQueueItem = menu.addItem(withTitle: "Додати в чергу (⌃Q)",
-                                    action: #selector(addToQueue), keyEquivalent: "")
-        ctxPropsItem = menu.addItem(withTitle: "Властивості файлу",
-                                    action: #selector(showProperties), keyEquivalent: "")
-        ctxLoveItem = menu.addItem(withTitle: "Лайкнути / зняти лайк",
-                                   action: #selector(loveFromMenu), keyEquivalent: "")
-        menu.addItem(.separator())
-        ctxDeleteItem = menu.addItem(withTitle: "Видалити файл…",
-                                     action: #selector(deleteFileFromMenu), keyEquivalent: "")
-        for it in menu.items { it.target = self }
-        menu.delegate = self
-        table.menu = menu
-
-        // context menu on the column headers: grouping toggle
-        if table.headerView == nil { table.headerView = NSTableHeaderView() }
-        let hdrMenu = NSMenu()
-        groupsHdrItem = hdrMenu.addItem(withTitle: "Групувати за папками",
-                                        action: #selector(toggleGroups), keyEquivalent: "")
-        groupsHdrItem?.target = self
-        hdrMenu.delegate = self
-        headerMenu = hdrMenu
-        table.headerView?.menu = hdrMenu
-
-        let scroll = NSScrollView()
-        scroll.documentView = table
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        playlistScroll = scroll
-        table.columnAutoresizingStyle = .noColumnAutoresizing
-        table.allowsColumnResizing = true
-
-        lyricsText = NSTextView()
-        lyricsText.isEditable = false
-        lyricsText.font = .systemFont(ofSize: 14)
-        lyricsText.textContainerInset = NSSize(width: 12, height: 12)
-        let lscroll = NSScrollView()
-        lscroll.documentView = lyricsText
-        lscroll.hasVerticalScroller = true
-
-        lyricsScroll = lscroll
-
-        // editable search-target header: "Artist — Title", Enter = re-query
-        lyricsHeader = NSTextField(string: "")
-        lyricsHeader.font = .systemFont(ofSize: 12, weight: .semibold)
-        lyricsHeader.placeholderString = "Артист — Трек (Enter = шукати)"
-        lyricsHeader.target = self
-        lyricsHeader.action = #selector(lyricsQueryEdited)
-
-        // folder tree (left pane), like the Qt treeView
-        outline = NSOutlineView()
-        let tcol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
-        tcol.title = "Бібліотека"
-        tcol.width = 220
-        outline.addTableColumn(tcol)
-        outline.outlineTableColumn = tcol
-        outline.dataSource = self
-        outline.delegate = self
-        outline.headerView = nil
-        outline.rowSizeStyle = .small
-        let treeMenu = NSMenu()
-        treeMenu.addItem(withTitle: "Показати всі треки", action: #selector(clearFolderFilter), keyEquivalent: "")
-        treeRescanItem = treeMenu.addItem(withTitle: "Рескан бібліотеки",
-                                          action: #selector(rescanTreeFolder), keyEquivalent: "")
-        treeDeleteItem = treeMenu.addItem(withTitle: "Видалити папку…",
-                                          action: #selector(deleteFolderFromTree), keyEquivalent: "")
-        for it in treeMenu.items { it.target = self }
-        treeMenu.delegate = self
-        self.treeMenu = treeMenu
-        outline.menu = treeMenu
-        let treeScroll = NSScrollView()
-        treeScroll.documentView = outline
-        treeScroll.hasVerticalScroller = true
-
-        // folder filter input: typing narrows the tree to matching dirs
-        treeSearch = NSSearchField(frame: .zero)
-        treeSearch.placeholderString = "Фільтр папок…"
-        treeSearch.toolTip = "Показати лише директорії, що співпадають з введенням"
-        treeSearch.target = self
-        treeSearch.action = #selector(treeFilterChanged)
-        let treePane = NSStackView(views: [treeSearch, treeScroll])
-        treePane.orientation = .vertical
-        treePane.alignment = .leading
-        treePane.spacing = 6
-        treeSearch.widthAnchor.constraint(equalTo: treePane.widthAnchor).isActive = true
-        treeScroll.widthAnchor.constraint(equalTo: treePane.widthAnchor).isActive = true
-        treeScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
-        treeScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
-        treeScroll.setContentCompressionResistancePriority(.required, for: .vertical)
-        treeSearch.setContentHuggingPriority(.required, for: .vertical)
-
-        lyricsSplit = NSSplitView()
-        lyricsSplit.isVertical = true
-        lyricsSplit.dividerStyle = .thin
-        lyricsSplit.translatesAutoresizingMaskIntoConstraints = false
-        lyricsSplit.addArrangedSubview(treePane)
-        // playlist pane: search on top, table below — lives inside the middle column
-        let playlistPane = NSStackView(views: [search, scroll, queue.view])
-        playlistPane.orientation = .vertical
-        playlistPane.alignment = .leading
-        playlistPane.spacing = 6
-        search.widthAnchor.constraint(equalTo: playlistPane.widthAnchor).isActive = true
-        scroll.widthAnchor.constraint(equalTo: playlistPane.widthAnchor).isActive = true
-        queue.view.widthAnchor.constraint(equalTo: playlistPane.widthAnchor).isActive = true
-        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
-        scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
-        scroll.setContentCompressionResistancePriority(.required, for: .vertical)
-        search.setContentHuggingPriority(.required, for: .vertical)
-        lyricsSplit.addArrangedSubview(playlistPane)
-        // lyrics pane: editable target header on top, text below
-        // AI panel under the lyrics (own splitter): 💡 interpretation / 🌐 translation /
-        // 💬 questions. Mode buttons sit at the bottom and toggle the panel.
-        aiAnswer = NSTextView()
-        aiAnswer.isEditable = false
-        aiAnswer.isSelectable = true
-        aiAnswer.font = .systemFont(ofSize: 12)
-        aiAnswer.textContainerInset = NSSize(width: 8, height: 8)
-        aiAnswer.autoresizingMask = [.width]
-        let aiScroll = NSScrollView()
-        aiScroll.documentView = aiAnswer
-        aiScroll.hasVerticalScroller = true
-        aiScroll.borderType = .lineBorder
-        aiAnswerScroll = aiScroll
-        aiInput = NSTextField(string: "")
-        aiInput.placeholderString = "Питання про пісню… (⏎)"
-        aiInput.font = .systemFont(ofSize: 12)
-        aiInput.target = self
-        aiInput.action = #selector(aiAsk)
-        aiInput.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        aiGenButton = NSButton(title: "✨ Згенерувати", target: self, action: #selector(aiGenClicked))
-        aiGenButton.bezelStyle = .rounded
-        aiGenButton.controlSize = .small
-        aiGenButton.toolTip = "Запустити Claude для цієї пісні (результат збережеться в тег)"
-        aiClearButton = NSButton(title: "✕", target: self, action: #selector(aiClearChat))
-        aiClearButton.bezelStyle = .rounded
-        aiClearButton.controlSize = .small
-        aiClearButton.toolTip = "Стерти історію питань до цієї пісні (і з тегу)"
-        aiLayoutButton = NSButton(title: "⇆", target: self, action: #selector(aiLayoutClicked))
-        aiLayoutButton.bezelStyle = .rounded
-        aiLayoutButton.controlSize = .small
-        let aiActionRow = NSStackView(views: [aiInput, aiGenButton, aiClearButton, NSView(), aiLayoutButton])
-        aiActionRow.spacing = 4
-        aiActionRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        for v in [aiInput, aiGenButton, aiClearButton] as [NSView] {
-            v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-        let aiBox = NSStackView(views: [aiScroll, aiActionRow])
-        aiBox.orientation = .vertical
-        aiBox.alignment = .leading
-        aiBox.spacing = 4
-        aiScroll.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
-        aiActionRow.widthAnchor.constraint(equalTo: aiBox.widthAnchor).isActive = true
-        aiActionRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        aiActionRow.setHuggingPriority(.required, for: .vertical)
-        aiBox.isHidden = true
-        self.aiBox = aiBox
-        let minBox = aiBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 80)
-        minBox.priority = NSLayoutConstraint.Priority(999)
-        aiBoxMinHeight = minBox
-        // side-by-side layout: neither half may be squeezed shut
-        let minBoxW = aiBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 140)
-        minBoxW.priority = NSLayoutConstraint.Priority(999)
-        aiBoxMinWidth = minBoxW
-        let minLyrW = lscroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 140)
-        minLyrW.priority = NSLayoutConstraint.Priority(999)
-        aiLyricsMinWidth = minLyrW
-        for v in [lscroll, aiBox, aiScroll] as [NSView] {
-            v.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        }
-        // click a line in the lyrics ↔ the same line lights up in the translation
-        lyricsText.delegate = self
-        aiAnswer.delegate = self
-
-        aiSplit = NSSplitView()
-        aiSplit.isVertical = false
-        aiSplit.dividerStyle = .thin
-        aiSplit.addArrangedSubview(lscroll)
-        aiSplit.addArrangedSubview(aiBox)
-        // the lyrics absorb resizes, the AI panel keeps its height
-        // holding must beat the panes' hugging, or layout snaps the divider back
-        for v in [lscroll, aiBox, aiScroll] as [NSView] {
-            v.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        }
-        aiSplit.setHoldingPriority(NSLayoutConstraint.Priority(260), forSubviewAt: 0)
-        aiSplit.setHoldingPriority(NSLayoutConstraint.Priority(270), forSubviewAt: 1)
-        aiSplit.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        NotificationCenter.default.addObserver(self, selector: #selector(aiSplitResized),
-            name: NSSplitView.didResizeSubviewsNotification, object: aiSplit)
-
-        aiStatus = NSTextField(labelWithString: "")
-        aiStatus.font = .systemFont(ofSize: 10)
-        aiStatus.textColor = .secondaryLabelColor
-        aiStatus.lineBreakMode = .byTruncatingTail
-        aiStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let modeTitles = ["💡 Тлумачення", "🌐 Переклад", "💬 Питання"]
-        let modeTips = ["Тлумачення пісні (songmeanings + веб). Ще раз — сховати",
-                        "Переклад тексту українською (+ переклад кожного слова — клікни слово в ліриці). Ще раз — сховати",
-                        "Питання про пісню, історія зберігається. Ще раз — сховати"]
-        for (i, t) in modeTitles.enumerated() {
-            let b = NSButton(title: t, target: self, action: #selector(aiModeClicked(_:)))
-            b.bezelStyle = .rounded
-            b.controlSize = .small
-            b.setButtonType(.pushOnPushOff)
-            b.tag = i
-            b.toolTip = modeTips[i]
-            b.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            aiModeButtons.append(b)
-        }
-        let aiModeRow = NSStackView(views: aiModeButtons)
-        aiModeRow.spacing = 4
-        aiModeRow.setClippingResistancePriority(.defaultLow, for: .horizontal)
-
-        let lyricsPane = NSStackView(views: [lyricsHeader, aiSplit, aiStatus, aiModeRow])
-        self.lyricsPane = lyricsPane
-        for v in [aiSplit, aiStatus, aiModeRow] as [NSView] {
-            v.widthAnchor.constraint(equalTo: lyricsPane.widthAnchor).isActive = true
-        }
-        aiStatus.setContentHuggingPriority(.required, for: .vertical)
-        aiModeRow.setHuggingPriority(.required, for: .vertical)   // NSStackView: not *content* hugging
-        lyricsPane.orientation = .vertical
-        lyricsPane.alignment = .leading
-        lyricsPane.spacing = 4
-        // .fill: the splitter takes ALL the height left by header/status/buttons
-        // (default gravity areas left it at its fitting size → the divider
-        // resized the whole block instead of moving between lyrics and AI)
-        lyricsPane.distribution = .fill
-        // a .fill stack hugs its content at 250 — it must not pull the whole
-        // column shorter (that stretched the "Грає" row instead)
-        lyricsPane.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        aiSplit.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        lyricsHeader.widthAnchor.constraint(equalTo: lyricsPane.widthAnchor).isActive = true
-        let minLyrH = lscroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 60)
-        minLyrH.priority = NSLayoutConstraint.Priority(999)
-        minLyrH.isActive = true
-        lyricsHeader.setContentHuggingPriority(.required, for: .vertical)
-        lyricsSplit.addArrangedSubview(lyricsPane)
-        // dragging one divider must not shove the other panes around:
-        // the tree keeps its width, playlist and lyrics trade space
-        // Holding priorities must beat the panes' content hugging (250), or
-        // autolayout squeezes a pane back to nothing after a drag. Lowest
-        // holder (playlist) absorbs window resizes; tree and lyrics keep size.
-        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(290), forSubviewAt: 0)
-        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(270), forSubviewAt: 1)
-        lyricsSplit.setHoldingPriority(NSLayoutConstraint.Priority(280), forSubviewAt: 2)
-        // minimum widths: no pane can be dragged/squeezed shut
-        let minTree = treePane.widthAnchor.constraint(greaterThanOrEqualToConstant: 120)
-        let minList = playlistPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 260)
-        let minLyr = lyricsPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 240)
-        for c in [minTree, minList, minLyr] { c.priority = NSLayoutConstraint.Priority(999); c.isActive = true }
-        lyricsMinWidth = minLyr
-        treeScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
-        treeScroll.setContentCompressionResistancePriority(.required, for: .vertical)
-        content.addSubview(lyricsSplit)
-
-        // transport
-        playButton = NSButton(title: "▶", target: self, action: #selector(togglePlay))
-        playButton.bezelStyle = .rounded
-        let prev = NSButton(title: "⏮", target: self, action: #selector(prevTrack))
-        prev.bezelStyle = .rounded
-        let next = NSButton(title: "⏭", target: self, action: #selector(nextTrack))
-        next.bezelStyle = .rounded
-        loveButton = NSButton(title: "♡", target: self, action: #selector(toggleLove))
-        loveButton.bezelStyle = .rounded
-        loveButton.toolTip = "Лайк на Last.fm"
-        // playback order + stop-after-current dropdowns (bottom row, right side)
-        orderPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-        orderPopup.controlSize = .small
-        orderPopup.font = .systemFont(ofSize: 11)
-        orderPopup.addItems(withTitles: ["▶ По-порядку", "🔀 Рандом", "⏹ Стоп після кожного трека"])
-        orderPopup.target = self
-        orderPopup.action = #selector(orderChanged)
-        orderPopup.toolTip = "Порядок відтворення / зупинка після кожного треку"
-        orderPopup.widthAnchor.constraint(equalToConstant: 125).isActive = true
-        orderPopup.selectItem(at: Config.shared.stopAfterMode == "always" ? 2
-                             : (Config.shared.shuffle ? 1 : 0))
-        stopOnceButton = NSButton(title: "⏹", target: self,
-                                  action: #selector(stopOnceToggled))
-        stopOnceButton.bezelStyle = .rounded
-        stopOnceButton.setButtonType(.pushOnPushOff)   // stays pressed while armed
-        stopOnceButton.toolTip = "⏹ Стоп після поточного треку (відтиснеться сама після завершення)"
-        randomButton = NSButton(title: "🎲", target: self, action: #selector(jumpToRandom))
-        randomButton.bezelStyle = .rounded
-        randomButton.toolTip = "Перейти до випадкового треку з поточного списку"
-        lyricsButton = NSButton(title: "🗒️", target: self, action: #selector(toggleLyrics))
-        lyricsButton.bezelStyle = .rounded
-        lyricsButton.setButtonType(.pushOnPushOff)   // stays visually pressed while pane is open
-        lyricsButton.toolTip = "Тексти пісень (Cmd+L)"
-
-        seekSlider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: self, action: #selector(seeked))
-        seekSlider.isContinuous = true
-        timeLabel = NSTextField(labelWithString: "0:00 / 0:00")
-        timeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        volSlider = NSSlider(value: 1, minValue: 0, maxValue: 1, target: self, action: #selector(volChanged))
-        volSlider.isContinuous = true
-        volSlider.controlSize = .small
-
-        nowLabel = NSButton(title: "—", target: self, action: #selector(revealNowPlaying))
-        nowLabel.isBordered = false
-        nowLabel.bezelStyle = .inline
-        nowLabel.font = .systemFont(ofSize: 11)
-        nowLabel.contentTintColor = .secondaryLabelColor
-        nowLabel.cell?.lineBreakMode = .byTruncatingMiddle
-        nowLabel.toolTip = "Клік — знайти та виділити цей трек у плейлисті"
-        nowLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let stack = NSStackView(views: [prev, playButton, next, loveButton,
-                                        randomButton, stopOnceButton,
-                                        seekSlider, timeLabel, orderPopup,
-                                        NSView(), lyricsButton])
-        stack.orientation = .horizontal
-        stack.spacing = 8
-        stack.setHuggingPriority(.defaultLow, for: .horizontal)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
-
-        sshButton = NSButton(title: "⚠️ SSH", target: self, action: #selector(sshReconnect))
-        sshButton.translatesAutoresizingMaskIntoConstraints = false
-        sshButton.bezelStyle = .inline
-        sshButton.font = .systemFont(ofSize: 11)
-        sshButton.toolTip = "SSH-з'єднання з сервером (клік = реконект)"
-        let nowStack = NSStackView(views: [NSTextField(labelWithString: "Грає:"), nowLabel])
-        let volIcon = NSTextField(labelWithString: "🔊")
-        volIcon.font = .systemFont(ofSize: 11)
-        let volStack = NSStackView(views: [volIcon, volSlider])   // volume lives in the
-        volStack.orientation = .horizontal                        // "Грає" row, like the
-        volStack.translatesAutoresizingMaskIntoConstraints = false    // connection status
-        content.addSubview(sshButton)
-        content.addSubview(volStack)
-        nowStack.orientation = .horizontal
-        nowStack.translatesAutoresizingMaskIntoConstraints = false
-        nowStack.setHuggingPriority(.required, for: .vertical)   // one text line, never stretched
-        content.addSubview(nowStack)
-
-        NSLayoutConstraint.activate([
-            lyricsSplit.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
-            lyricsSplit.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            lyricsSplit.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            lyricsSplit.bottomAnchor.constraint(equalTo: nowStack.topAnchor, constant: -8),
-            nowStack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            nowStack.bottomAnchor.constraint(equalTo: stack.topAnchor, constant: -8),
-            sshButton.centerYAnchor.constraint(equalTo: nowStack.centerYAnchor),
-            sshButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            volStack.centerYAnchor.constraint(equalTo: nowStack.centerYAnchor),
-            volStack.trailingAnchor.constraint(equalTo: sshButton.leadingAnchor, constant: -14),
-            nowStack.trailingAnchor.constraint(lessThanOrEqualTo: volStack.leadingAnchor, constant: -8),
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
-            stack.heightAnchor.constraint(equalToConstant: 28),
-            volSlider.widthAnchor.constraint(equalToConstant: 90),
-            timeLabel.widthAnchor.constraint(equalToConstant: 100),
-        ])
-
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-
-        // single click on a lyric word → popup with its translation (the
-        // hidden per-word glossary that comes with the 🌐 translation)
-        NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] ev in
-            guard let self, ev.window == self.window, ev.clickCount == 1,
-                  self.lyricsText.window != nil,
-                  self.lyricsText.visibleRect.contains(self.lyricsText.convert(ev.locationInWindow, from: nil))
-            else { return ev }
-            let loc = ev.locationInWindow
-            self.afterMouseUp { self.lyricsWordClicked(windowPoint: loc) }
-            return ev
-        }
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev in
-            guard let self, ev.window == self.window else { return ev }
-            // Qt-parity global-to-window shortcuts: these win over focused
-            // text fields (window-wide QShortcuts behave the same in Qt)
-            let ctrl = ev.modifierFlags.contains(.control)
-            switch ev.keyCode {
-            case 53: // Escape: clear search if it holds text, else minimize (Qt behavior)
-                if !self.search.stringValue.isEmpty {
-                    self.search.stringValue = ""
-                    self.filterChanged()
-                    return nil
-                }
-                if !self.treeSearch.stringValue.isEmpty {
-                    self.treeSearch.stringValue = ""
-                    self.treeFilterChanged()
-                    return nil
-                }
-                self.window.miniaturize(nil); return nil
-            case 99: // F3 = focus search
-                self.window.makeFirstResponder(self.search)
-                self.search.selectText(nil); return nil
-            case 125 where ctrl: self.nextTrack(); return nil   // Ctrl+Down
-            case 126 where ctrl: self.prevTrack(); return nil   // Ctrl+Up
-            case 1 where ctrl:   // Ctrl+S = toggle stop-after-current
-                self.stopOnceButton.state = self.stopOnceButton.state == .on ? .off : .on
-                self.stopOnceToggled(); return nil
-            case 120:    // F2 = tag editor even when search field has focus
-                self.editTagsSelected(); return nil
-            default: break
-            }
-            // typing in any text field (search, lyrics header): let keys through
-            if self.window.firstResponder is NSText { return ev }
-            if self.queue.handlesKey(ev) { return nil }
-            if ev.keyCode == 36, let fi = self.filteredIndex(forRow: self.table.selectedRow) {
-                self.playRow(fi); return nil
-            }
-            if ev.keyCode == 49 { self.togglePlay(); return nil }
-            return ev
-        }
-    }
-
-    // MARK: playback
-
-    func wirePlayer() {
-        player.onTime = { [weak self] cur, dur in
-            guard let self else { return }
-            if !self.scrubbing, dur > 0 { self.seekSlider.doubleValue = cur / dur }
-            self.timeLabel.stringValue = "\(fmt(cur)) / \(fmt(dur))"
-            self.lyricsTick(cur)
-            // remote tracks often lack TLEN in tags — adopt the real duration
-            // from the stream so scrobble thresholds work
-            if self.queueIndex >= 0 && self.queueIndex < self.filtered.count,
-               self.filtered[self.queueIndex].duration <= 0, dur > 0 {
-                self.filtered[self.queueIndex].duration = dur
-            }
-            self.playedSeconds += 0.5
-            if let t = self.currentTrack(), t.duration > 0,
-               self.playedSeconds >= t.duration * 0.5 {
-                self.scrobbleIfNeeded()
-            }
-        }
-        player.onItemEnd = { [weak self] in
-            print("onItemEnd fired")
-            self?.scrobbleIfNeeded()
-            guard let self else { return }
-            let mode = Config.shared.stopAfterMode
-            if mode == "once" || mode == "always" {
-                if mode == "once" {
-                    Config.shared.stopAfterMode = "off"
-                    self.stopOnceButton.state = .off   // auto-release the button
-                }
-                self.player.av.pause()
-                self.player.seek(0)
-                self.playButton.title = "▶"
-                self.seekSlider.doubleValue = 0
-                if var info = MPNowPlayingInfoCenter.default().nowPlayingInfo {
-                    info[MPNowPlayingInfoPropertyPlaybackRate] = 0.0
-                    MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-                }
-                return
-            }
-            self.nextTrack()
-        }
-    }
-
-    func currentTrack() -> Track? {
-        queueIndex >= 0 && queueIndex < filtered.count ? filtered[queueIndex] : nil
-    }
-
-    func trackKey(_ t: Track) -> String { t.remotePath ?? t.url.path }
-
-    /// Click on the 'Грає:' title: clear anything that could hide the current
-    /// track, select its folder in the tree, then select + scroll to its row.
-    @objc func revealNowPlaying() {
-        let key = currentPlayingKey ?? (queueIndex >= 0 && queueIndex < filtered.count
-            ? trackKey(filtered[queueIndex]) : nil)
-        guard let key else { return }
-        // Already visible in the current view (e.g. whole library shown):
-        // just select + scroll, don't touch search or the tree/folder filter.
-        if let fi = filtered.firstIndex(where: { trackKey($0) == key }),
-           let row = row(forFilteredIndex: fi) {
-            selectAndRevealRow(row, fi: fi)
-            return
-        }
-        if !search.stringValue.isEmpty {
-            search.stringValue = ""
-            applyFilter()
-            if let fi = filtered.firstIndex(where: { trackKey($0) == key }),
-               let row = row(forFilteredIndex: fi) {
-                selectAndRevealRow(row, fi: fi)
-                return
-            }
-        }
-        locateCurrentFolder()   // selects tree node → folderFilter → applyFilter
-        guard let fi = filtered.firstIndex(where: { trackKey($0) == key }) else { return }
-        if let row = row(forFilteredIndex: fi) { selectAndRevealRow(row, fi: fi) }
-    }
-
-    func row(forFilteredIndex fi: Int) -> Int? {
-        rows.firstIndex { item in
-            if case .track(let i) = item, i == fi { return true }
-            return false
-        }
-    }
-
-    func selectAndRevealRow(_ row: Int, fi: Int) {
-        queueIndex = fi
-        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        table.scrollRowToVisible(row)
-        window.makeFirstResponder(table)
-    }
-
-    func playRow(_ row: Int) {
-        guard row >= 0, row < filtered.count else { return }
-        scrobbleIfNeeded()
-        queueIndex = row
-        var t = filtered[row]
-        if t.isRemote, let rp = t.remotePath, let host = remoteHost(for: rp) {
-            t.url = StreamProxy.shared.url(for: host, path: rp)
-            filtered[row] = t
-        }
-        player.play(t)
-        currentPlayingPath = t.dirPath
-        currentPlayingKey = trackKey(t)
-        playStartTime = Date()
-        playedSeconds = 0
-        Config.shared.lastTrackKey = trackKey(t)
-        Config.shared.lastTrackPos = 0
-        playButton.title = "⏸"
-        updateNowPlaying(t)
-        startLyrics(for: t)
-        refreshLastFM(for: t)
-    }
-
-    func remoteHost(for path: String) -> String? {
-        for dir in Config.shared.libraryDirs {
-            if let s = parseSftp(dir), path.hasPrefix(s.path) { return s.host }
-        }
-        return nil
-    }
-
-    @objc func rowDoubleClicked() {
-        if let fi = filteredIndex(forRow: table.clickedRow) { playRow(fi) }
-    }
-
-    @objc func togglePlay() {
-        if player.av.currentItem == nil {
-            playRow(filteredIndex(forRow: table.selectedRow) ?? 0); return
-        }
-        player.toggle()
-        playButton.title = player.isPlaying ? "⏸" : "▶"
-        if !player.isPlaying { scrobbleIfNeeded() }
-        if var info = MPNowPlayingInfoCenter.default().nowPlayingInfo {
-            info[MPNowPlayingInfoPropertyPlaybackRate] = player.isPlaying ? 1.0 : 0.0
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        }
-    }
-
-    @objc func nextTrack() { playRelative(1) }
-    @objc func prevTrack() { playRelative(-1) }
-
-    @objc func orderChanged() {
-        let idx = orderPopup.indexOfSelectedItem
-        if idx == 2 {
-            Config.shared.stopAfterMode = "always"
-            stopOnceButton?.state = .off
-        } else {
-            if Config.shared.stopAfterMode == "always" { Config.shared.stopAfterMode = "off" }
-            Config.shared.shuffle = idx == 1
-        }
-    }
-
-    @objc func stopOnceToggled() {
-        if stopOnceButton.state == .on {
-            Config.shared.stopAfterMode = "once"
-            if orderPopup.indexOfSelectedItem == 2 {
-                Config.shared.stopAfterMode = "once"
-                orderPopup.selectItem(at: Config.shared.shuffle ? 1 : 0)
-            }
-        } else {
-            if Config.shared.stopAfterMode == "once" { Config.shared.stopAfterMode = "off" }
-        }
-    }
-
-    // MARK: session restore
-    private var sessionRestored = false
-
-    func dividerPos(_ split: NSSplitView, _ i: Int) -> Double {
-        guard split.subviews.count > i + 1 else { return 0 }
-        return Double(split.subviews[i + 1].frame.minX)
-    }
-
-    func restoreSession() {
-        // wait for real data: scan start fires onUpdated with an empty list
-        guard !sessionRestored, !filtered.isEmpty else { return }
-        sessionRestored = true
-        flushAINotes()
-        restoreQueue()
-        let c = Config.shared
-        // folder filter that was active
-        if !c.folderFilterPath.isEmpty {
-            folderFilter = c.folderFilterPath
-            applyFilter()
-        }
-        // track that was playing (queue slot + seek position)
-        let key = c.lastTrackKey
-        if !key.isEmpty, let fi = filtered.firstIndex(where: { trackKey($0) == key }) {
-            queueIndex = fi
-            let pos = c.lastTrackPos
-            let dur = filtered[fi].duration
-            if pos > 0, dur > 0 {
-                seekSlider.doubleValue = pos / dur
-                timeLabel.stringValue = "\(fmt(pos)) / \(fmt(dur))"
-            }
-        }
-        // selected row (may differ from the playing one)
-        let selKey = c.selectedTrackKey.isEmpty ? c.lastTrackKey : c.selectedTrackKey
-        // scroll, selection and tree state must land after every rebuild
-        // in this cycle (scan fires onUpdated twice: partial + sorted)
-        let savedY = c.playlistScrollY
-        let ff = c.folderFilterPath
-        let tf = c.treeFilterText
-        let exp = c.treeExpanded
-        DispatchQueue.main.async {
-            // tree first: its selection handler re-filters the table,
-            // so the table selection must happen after it
-            for p in exp {
-                for n in self.treeChain(to: p) { self.outline.expandItem(n) }
-            }
-            if !ff.isEmpty, let n = self.treeChain(to: ff).last {
-                let row = self.outline.row(forItem: n)
-                if row >= 0 {
-                    self.outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-                    self.outline.scrollRowToVisible(row)
-                }
-            }
-            var selRow = -1
-            if !selKey.isEmpty, let sfi = self.filtered.firstIndex(where: { self.trackKey($0) == selKey }),
-               let r = self.row(forFilteredIndex: sfi) {
-                selRow = r
-                self.table.selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
-            }
-            if savedY > 0 {
-                self.playlistScroll.contentView.scroll(to: NSPoint(x: 0, y: savedY))
-                self.playlistScroll.reflectScrolledClipView(self.playlistScroll.contentView)
-            } else if selRow >= 0 {
-                self.table.scrollRowToVisible(selRow)
-            }
-            if !tf.isEmpty {
-                self.treeSearch.stringValue = tf
-                self.treeFilterChanged()
-            }
-        }
-    }
-
-    @objc func jumpToRandom() {
-        guard !filtered.isEmpty else { return }
-        let fi = Int.random(in: 0..<filtered.count)
-        playRow(fi)
-    }
-
-    func playRelative(_ delta: Int) {
-        if delta > 0, let q = queue.pop() { playQueued(q); return }
-        guard !filtered.isEmpty else { return }
-        if delta < 0, player.av.currentTime().seconds > 3 { player.seek(0); return }
-        if Config.shared.shuffle && delta > 0 {
-            queueIndex = Int.random(in: 0..<filtered.count)
-        } else {
-            queueIndex = min(max(queueIndex + delta, 0), filtered.count - 1)
-        }
-        playRow(queueIndex)
-    }
-
-    @objc func seeked() {
-        let dur = CMTimeGetSeconds(player.av.currentItem?.duration ?? .zero)
-        if dur.isFinite, dur > 0 {
-            player.seek(seekSlider.doubleValue * dur)
-            Config.shared.lastTrackPos = seekSlider.doubleValue * dur
-        }
-    }
-
-    @objc func volChanged() { player.volume = Float(volSlider.doubleValue) }
 
     // MARK: last.fm
 
@@ -1138,54 +310,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         for i in filtered.indices where trackKey(filtered[i]) == trackKey(t) {
             filtered[i].playcount = newPc
         }
-        table?.reloadData()
+        reloadTableKeepingSelection()
         LastFM.shared.scrobble(artist: t.artist, title: t.title, album: t.album, start: start)
     }
 
-    func refreshLastFM(for t: Track) {
-        loveButton.title = t.loved == true ? "♥" : "♡"
-        loveButton.isEnabled = LastFM.shared.isEnabled && !t.artist.isEmpty
-        guard LastFM.shared.isEnabled, !t.artist.isEmpty else { return }
-        Task {
-            if let info = await LastFM.shared.info(for: t) {
-                // re-locate the track by identity: `filtered` may have been
-                // rebuilt (search/filter/rescan) while the fetch was in flight
-                var matched = -1
-                for i in self.filtered.indices
-                where self.filtered[i].url == t.url && self.filtered[i].remotePath == t.remotePath {
-                    self.filtered[i].playcount = info.playcount
-                    self.filtered[i].loved = info.loved
-                    matched = i
-                }
-                self.loveButton.title = info.loved ? "♥" : "♡"
-                if matched >= 0, matched == self.queueIndex { self.updateNowPlaying(self.filtered[matched]) }
-                self.table.reloadData()
-            }
-        }
-    }
-
-    @objc func toggleLove() {
-        guard let t = currentTrack(), queueIndex >= 0 else { return }
-        loveTrack(t)
-    }
-
-    func loveTrack(_ t: Track) {
-        let target = !(t.loved ?? false)
-        LastFM.shared.setLoved(t, loved: target) { [weak self] ok in
-            guard let self, ok else { return }
-            var matched = -1
-            for i in self.filtered.indices
-            where self.filtered[i].url == t.url && self.filtered[i].remotePath == t.remotePath {
-                self.filtered[i].loved = target
-                matched = i
-            }
-            if matched >= 0, matched == self.queueIndex {
-                self.loveButton.title = target ? "♥" : "♡"
-                self.updateNowPlaying(self.filtered[matched])
-            }
-            self.table.reloadData()
-        }
-    }
 
     // MARK: context menu / F2 — tags, properties, love
 
@@ -1264,10 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === headerMenu {
-            groupsHdrItem?.state = Config.shared.showGroups ? .on : .off
-            return
-        }
+        if menu === headerMenu { buildHeaderMenu(menu); return }
         if menu === treeMenu {
             let row = outline.clickedRow
             treeMenuNode = row >= 0 ? outline.item(atRow: row) as? FolderNode : nil
@@ -1335,12 +460,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         if let u = updated { queue.update(key: key, keyOf: trackKey, with: u) }
         let selKey = filteredIndex(forRow: table.selectedRow).map { trackKey(filtered[$0]) }
         applyFilter()
-        if let pk = playingKey, let qi = filtered.firstIndex(where: { trackKey($0) == pk }) {
-            queueIndex = qi
-            if pk == key {
-                updateNowPlaying(filtered[qi])
-                loveButton.title = filtered[qi].loved == true ? "♥" : "♡"
-            }
+        if let pk = playingKey, pk == key, let u = updated {
+            var np = u
+            if let old = nowPlaying { np.url = old.url; if np.duration <= 0 { np.duration = old.duration } }
+            nowPlaying = np
+            showNowPlaying(np)
         }
         if let sk = selKey, let fi = filtered.firstIndex(where: { trackKey($0) == sk }),
            let r = row(forFilteredIndex: fi) {
@@ -1357,12 +481,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         for i in filtered.indices where trackKey(filtered[i]) == key {
             filtered[i].playcount = playcount
             filtered[i].loved = loved
-            if i == queueIndex {
-                loveButton.title = loved == true ? "♥" : "♡"
-                updateNowPlaying(filtered[i])
-            }
         }
-        table.reloadData()
+        if key == currentPlayingKey, var np = nowPlaying {
+            np.playcount = playcount; np.loved = loved
+            nowPlaying = np
+            showNowPlaying(np)
+        }
+        reloadTableKeepingSelection()
     }
 
     /// Force a Last.fm track.getInfo for the (renamed) track and push the
@@ -1419,7 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         queue.onChange = { [weak self] in
             guard let self else { return }
             Config.shared.queueKeys = self.queue.items.map(self.trackKey)
-            self.table.reloadData()
+            self.reloadTableKeepingSelection()
         }
     }
 
@@ -1481,12 +606,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         lyricsReqSeq += 1
         let seq = lyricsReqSeq
         currentLyrics = nil
-        lyricsText.string = Config.shared.lyricsEnabled ? "…" : ""
+        showLyricsPlaceholder("…")
         lyricsHeader.stringValue = t.artist.isEmpty ? t.title : "\(t.artist) — \(t.title)"
         aiSongChanged(artist: t.artist, title: t.title, track: t)
         flushAINotes()   // the previous track is free now → write its tags
         guard !t.artist.isEmpty else { return }
-        let dur = player.duration > 0 ? player.duration : t.duration
+        let dur = t.duration > 0 ? t.duration : player.knownDuration
         Task {
             let r = await resolveLyrics(artist: t.artist, title: cleanQueryTitle(t.title),
                                         album: t.album, duration: dur, embedded: t.lyrics)
@@ -1592,76 +717,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         generateNote(.words)
     }
 
-    @objc func aiModeClicked(_ b: NSButton) {
-        let kind = LyricsAI.Kind.allCases[b.tag]
-        if aiMode == kind {
-            aiMode = nil            // 2nd press on the open one → hide
-        } else {
-            aiMode = kind
-            ensureNote(kind, generate: kind != .chat)
-        }
-        applyAIMode()
-    }
-
-    func applyAIMode() {
-        let mode = aiMode
-        for (i, b) in aiModeButtons.enumerated() {
-            b.state = mode == LyricsAI.Kind.allCases[i] ? .on : .off
-        }
-        let show = mode != nil
-        let side = mode.map { Config.shared.aiSideBySide($0.rawValue) } ?? false
-        if aiSplit.isVertical != side {
-            aiSplit.isVertical = side
-            aiSplit.adjustSubviews()
-        }
-        aiLayoutButton.title = side ? "⇅" : "⇆"
-        aiLayoutButton.toolTip = side ? "Поставити панель під текстом пісні (для цього режиму)"
-                                      : "Поставити панель поруч із текстом пісні (для цього режиму)"
-        aiBox.isHidden = !show
-        aiBoxMinHeight?.isActive = show && !side
-        aiBoxMinWidth?.isActive = show && side
-        aiLyricsMinWidth?.isActive = show && side
-        aiStatus.stringValue = ""
-        renderAI()
-        if show { placeAISplit() }
-        if mode == .chat { window.makeFirstResponder(aiInput) }
-    }
-
-    func placeAISplit(attempt: Int = 0) {
-        DispatchQueue.main.async { [self] in
-            let side = aiSplit.isVertical
-            let H = side ? aiSplit.bounds.width : aiSplit.bounds.height
-            guard aiMode != nil, lyricsVisible else { return }
-            // before the first real layout the split is tiny — try again shortly
-            guard H > 200 else {
-                if attempt < 20 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.placeAISplit(attempt: attempt + 1) }
-                }
-                return
-            }
-            let t = aiSplit.dividerThickness
-            let h = side
-                ? min(max(Config.shared.aiPanelWidth > 0 ? Config.shared.aiPanelWidth : (H - t) / 2, 140), H - 140 - t)
-                : min(max(Config.shared.aiPanelHeight, 80), H - 60 - t)
-            aiPlacing = true
-            aiSplit.setPosition(H - h - t, ofDividerAt: 0)
-            aiPlacing = false
-        }
-    }
-
-    @objc func aiSplitResized(_ n: Notification) {
-        // only a real drag by the user is remembered (never layout passes)
-        let ev = NSApp.currentEvent?.type
-        guard !aiPlacing, ev == .leftMouseDragged || ev == .leftMouseUp,
-              aiMode != nil, !aiBox.isHidden, lyricsVisible else { return }
-        if aiSplit.isVertical {
-            guard aiSplit.bounds.width > 200, aiBox.frame.width >= 140 else { return }
-            Config.shared.aiPanelWidth = Double(aiBox.frame.width)
-        } else {
-            guard aiSplit.bounds.height > 200, aiBox.frame.height >= 80 else { return }
-            Config.shared.aiPanelHeight = Double(aiBox.frame.height)
-        }
-    }
 
     /// saved note → else the file's tag → else (if asked) generate
     func ensureNote(_ kind: LyricsAI.Kind, generate: Bool) {
@@ -1812,64 +867,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         flushAINotes()
     }
 
-    func renderAI() {
-        guard let mode = aiMode, aiAnswer != nil else { return }
-        let chat = mode == .chat
-        aiInput.isHidden = !chat
-        aiClearButton.isHidden = !chat
-        aiGenButton.isHidden = chat
-        aiAnswer.string = ""
-        let key = aiSong.map { mode.rawValue + "|" + $0.key } ?? ""
-        let running = aiRunning.contains(key)
-        if chat {
-            let h = aiNotes[.chat] ?? ""
-            aiClearButton.isEnabled = !h.isEmpty
-            for line in h.components(separatedBy: "\n") {
-                if line.hasPrefix("▸ ") { aiAppend("\n" + line + "\n", bold: true) }
-                else { aiAppend(line + "\n", bold: false) }
-            }
-            if let q = aiChatPending { aiAppend("\n▸ \(q)\n", bold: true); aiAppend("…\n", bold: false) }
-            if h.isEmpty && aiChatPending == nil {
-                aiAppend("Спитай що завгодно про цю пісню. Історія питань зберігається (і в тег файлу).\n", bold: true)
-            }
-            aiAnswer.scrollToEndOfDocument(nil)
-            return
-        }
-        let note = aiNotes[mode] ?? ""
-        aiTransLines = 0
-        aiGenButton.title = note.isEmpty ? "✨ Згенерувати" : "↻ Заново"
-        if mode == .translation, !note.isEmpty {
-            let t = Self.splitTranslation(note)
-            aiTransLines = t.lines.count
-            if let ts = aiAnswer.textStorage {
-                ts.append(NSAttributedString(string: t.lines.joined(separator: "\n") + "\n", attributes: [
-                    .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]))
-            }
-            if !t.notes.isEmpty { aiAppend("\n" + t.notes + "\n", bold: false) }
-            // the hidden word glossary that comes with the translation
-            let wordsRunning = aiSong.map { aiRunning.contains(LyricsAI.Kind.words.rawValue + "|" + $0.key) } ?? false
-            if wordsRunning {
-                aiAppend("\n⏳ складаю послівний переклад…\n", bold: true)
-            } else if aiNotes[.words]?.isEmpty == false {
-                aiAppend("\n📖 Послівний переклад є — клікни слово в тексті пісні.\n", bold: false)
-            } else {
-                aiAppend("\nПослівного перекладу ще немає (з'явиться разом із перекладом).\n", bold: false)
-            }
-            aiAnswer.scrollToBeginningOfDocument(nil)
-            if lastLyricsIdx >= 0 { highlightTranslationLine(lastLyricsIdx) }
-            return
-        }
-        aiGenButton.isEnabled = !running && aiSong?.title.isEmpty == false
-        if !note.isEmpty {
-            aiAppend(note + "\n", bold: false)
-        } else if running {
-            aiAppend("claude працює… (результат збережеться)\n", bold: true)
-        } else {
-            aiAppend((mode == .translation ? "Перекладу" : "Тлумачення")
-                     + " для цієї пісні ще немає — «✨ Згенерувати».\n", bold: true)
-        }
-        aiAnswer.scrollToBeginningOfDocument(nil)
-    }
 
     /// copy new notes into their files' tags — never the file that is
     /// playing right now (rewriting it mid-stream would break playback)
@@ -1907,7 +904,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     func aiAppend(_ text: String, bold: Bool) {
         guard let ts = aiAnswer.textStorage else { return }
         let base: [NSAttributedString.Key: Any] = [
-            .font: bold ? NSFont.systemFont(ofSize: 12, weight: .semibold) : NSFont.systemFont(ofSize: 12),
+            .font: bold ? NSFont.systemFont(ofSize: 13, weight: .semibold) : NSFont.systemFont(ofSize: 13),
             .foregroundColor: bold ? NSColor.secondaryLabelColor : NSColor.labelColor,
         ]
         var piece = NSAttributedString(string: text, attributes: base)
@@ -1916,10 +913,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
             let m = NSMutableAttributedString(attributedString: md)
             m.enumerateAttributes(in: NSRange(location: 0, length: m.length)) { attrs, r, _ in
-                var f = NSFont.systemFont(ofSize: 12)
+                var f = NSFont.systemFont(ofSize: 13)
                 if let intent = attrs[.inlinePresentationIntent] as? Int {
                     let pi = InlinePresentationIntent(rawValue: UInt(intent))
-                    if pi.contains(.stronglyEmphasized) { f = .systemFont(ofSize: 12, weight: .bold) }
+                    if pi.contains(.stronglyEmphasized) { f = .systemFont(ofSize: 13, weight: .bold) }
                     if pi.contains(.emphasized) {
                         f = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask)
                     }
@@ -1929,7 +926,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             piece = m
         }
         ts.append(piece)
-        aiAnswer.scrollToEndOfDocument(nil)
     }
 
     @objc func lyricsQueryEdited() {
@@ -1944,56 +940,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         lyricsReqSeq += 1
         let seq = lyricsReqSeq
         currentLyrics = nil
-        lyricsText.string = "…"
+        showLyricsPlaceholder("…")
         window.makeFirstResponder(lyricsText)
         Task {
             let r = await resolveLyrics(artist: a, title: b, album: "",
-                                        duration: player.duration)
+                                        duration: player.knownDuration)
             guard seq == lyricsReqSeq else { return }
             currentLyrics = r
             renderLyrics(r)
         }
     }
 
-    func renderLyrics(_ r: LyricsResult?) {
-        lastLyricsIdx = -1
-        guard let r else {
-            lyricsText.string = "— нічого не знайшов —"
-            return
-        }
-        let src = "\n\n— \(r.source) —"
-        if !r.synced.isEmpty {
-            lyricsText.string = r.synced.map(\.text).joined(separator: "\n") + src
-            // dim base: the active line gets highlighted by lyricsTick
-            if let ts = lyricsText.textStorage {
-                ts.setAttributes([
-                    .font: NSFont.systemFont(ofSize: 14),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                ], range: NSRange(location: 0, length: ts.length))
-            }
-        } else {
-            lyricsText.string = (r.plain ?? "") + src
-        }
-    }
-
-    func lyricsTick(_ cur: TimeInterval) {
-        guard let r = currentLyrics, !r.synced.isEmpty, lyricsVisible else { return }
-        let idx = max(0, r.synced.lastIndex { $0.time <= cur } ?? 0)
-        guard idx != lastLyricsIdx else { return }
-        lastLyricsIdx = idx
-        highlightLyricsLine(idx)
-        highlightTranslationLine(idx)   // translation pane follows playback too
-    }
-
-    // MARK: word popup (click a lyric word → its translation)
-
-    /// run `f` once the mouse button is up (NSTextView tracks the click in its own loop)
-    func afterMouseUp(_ f: @escaping () -> Void, tries: Int = 0) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-            if NSEvent.pressedMouseButtons & 1 != 0, tries < 300 { self.afterMouseUp(f, tries: tries + 1) }
-            else { f() }
-        }
-    }
 
     /// word (letters/digits with inner ' ’ -) around character index i
     static func wordRange(_ ns: NSString, at i: Int) -> NSRange? {
@@ -2027,91 +984,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         return found.isEmpty ? nil : found.joined(separator: "\n")
     }
 
-    func lyricsWordClicked(windowPoint: NSPoint) {
-        guard lyricsVisible, lyricsText.selectedRange().length == 0,
-              let lm = lyricsText.layoutManager, let tc = lyricsText.textContainer,
-              let song = aiSong, !song.title.isEmpty else { return }
-        var p = lyricsText.convert(windowPoint, from: nil)
-        p.x -= lyricsText.textContainerOrigin.x
-        p.y -= lyricsText.textContainerOrigin.y
-        let gi = lm.glyphIndex(for: p, in: tc, fractionOfDistanceThroughGlyph: nil)
-        guard gi < lm.numberOfGlyphs,
-              lm.boundingRect(forGlyphRange: NSRange(location: gi, length: 1), in: tc).insetBy(dx: -1, dy: -1).contains(p)
-        else { return }
-        let ns = lyricsText.string as NSString
-        let ci = lm.characterIndexForGlyph(at: gi)
-        guard Self.lineIndex(ns, at: ci) < lyricLineCount(), let wr = Self.wordRange(ns, at: ci) else { return }
-        wordPopWord = ns.substring(with: wr)
-        Task { @MainActor in
-            // the translation (and its glossary) may still only be in the file's tag
-            if aiNotes[.translation]?.isEmpty != false || aiNotes[.words]?.isEmpty != false {
-                await loadTagNotes(song)
-            }
-            guard aiSong?.key == song.key else { return }
-            let hasTranslation = aiNotes[.translation]?.isEmpty == false
-            // older translations came without a glossary — make it now, once
-            if hasTranslation, aiNotes[.words]?.isEmpty != false { generateNote(.words) }
-            showWordPopup(range: wr, hasTranslation: hasTranslation)
-        }
-    }
-
-    func wordPopupText() -> (head: String, body: String) {
-        let w = wordPopWord
-        guard let song = aiSong else { return (w, "") }
-        if let g = aiNotes[.words], !g.isEmpty {
-            if wordsDict.src != g { wordsDict = (g, LyricsAI.parseWords(g)) }
-            return (w, Self.wordTranslation(w, in: wordsDict.dict) ?? "— у словнику цієї пісні немає")
-        }
-        if aiRunning.contains(LyricsAI.Kind.words.rawValue + "|" + song.key) { return (w, "⏳ claude складає словник слів…") }
-        if aiNotes[.translation]?.isEmpty != false { return (w, "Спершу зроби 🌐 Переклад — з ним з'явиться й переклад кожного слова.") }
-        return (w, "словника немає (див. статус під лірикою)")
-    }
-
-    func showWordPopup(range: NSRange, hasTranslation: Bool) {
-        guard let lm = lyricsText.layoutManager, let tc = lyricsText.textContainer else { return }
-        wordPopover?.close()
-        let label = NSTextField(wrappingLabelWithString: "")
-        label.preferredMaxLayoutWidth = 280
-        label.isSelectable = true
-        let vc = NSViewController()
-        let box = NSView()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
-            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
-            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
-            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8),
-            label.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
-        ])
-        vc.view = box
-        wordPopLabel = label
-        let pop = NSPopover()
-        pop.behavior = .transient
-        pop.contentViewController = vc
-        wordPopover = pop
-        refreshWordPopup()
-        let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-        var rect = lm.boundingRect(forGlyphRange: glyphs, in: tc)
-        rect.origin.x += lyricsText.textContainerOrigin.x
-        rect.origin.y += lyricsText.textContainerOrigin.y
-        pop.show(relativeTo: rect, of: lyricsText, preferredEdge: .maxY)
-    }
-
-    /// popup text (also when the glossary arrives while it is open)
-    func refreshWordPopup() {
-        guard let label = wordPopLabel, wordPopover != nil else { return }
-        let t = wordPopupText()
-        let s = NSMutableAttributedString(string: t.head + "\n", attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.labelColor])
-        s.append(NSAttributedString(string: t.body, attributes: [
-            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]))
-        label.attributedStringValue = s
-        if let v = wordPopover?.contentViewController?.view {
-            v.layoutSubtreeIfNeeded()
-            wordPopover?.contentSize = v.fittingSize
-        }
-    }
 
     // MARK: line sync (lyrics ↔ translation)
 
@@ -2138,53 +1010,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         return n
     }
 
-    func scrollToCenter(_ tv: NSTextView, _ range: NSRange) {
-        guard let lm = tv.layoutManager, let container = tv.textContainer,
-              let clip = tv.enclosingScrollView?.contentView else { return }
-        let glyphs = lm.glyphRange(forCharacterRange: NSRange(location: range.location, length: max(1, range.length)),
-                                   actualCharacterRange: nil)
-        let rect = lm.boundingRect(forGlyphRange: glyphs, in: container)
-        let maxY = max(0, tv.frame.height - clip.bounds.height)
-        let y = min(max(0, rect.midY + tv.textContainerInset.height - clip.bounds.height / 2), maxY)
-        clip.scroll(NSPoint(x: 0, y: y))
-        tv.enclosingScrollView?.reflectScrolledClipView(clip)
-    }
-
-    func lyricLineCount() -> Int {
-        guard let r = currentLyrics else { return 0 }
-        return r.synced.isEmpty ? (r.plain ?? "").components(separatedBy: "\n").count : r.synced.count
-    }
-
-    func currentLyricLines() -> [String]? {
-        guard let r = currentLyrics else { return nil }
-        if !r.synced.isEmpty { return r.synced.map(\.text) }
-        return r.plain.map { $0.components(separatedBy: "\n") }
-    }
-
-    /// dim the lyrics, bold the i-th line, center it
-    func highlightLyricsLine(_ i: Int) {
-        guard i >= 0, i < lyricLineCount(), let ts = lyricsText.textStorage,
-              let r = Self.lineRange(ts.string as NSString, line: i) else { return }
-        ts.setAttributes([.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.secondaryLabelColor],
-                         range: NSRange(location: 0, length: ts.length))
-        ts.addAttributes([.font: NSFont.systemFont(ofSize: 15, weight: .semibold),
-                          .foregroundColor: NSColor.labelColor], range: r)
-        scrollToCenter(lyricsText, r)
-    }
-
-    /// same for the translation pane (only its aligned lines, notes untouched)
-    func highlightTranslationLine(_ i: Int) {
-        guard aiMode == .translation, i >= 0, i < aiTransLines, let ts = aiAnswer.textStorage else { return }
-        let ns = ts.string as NSString
-        guard let r = Self.lineRange(ns, line: i),
-              let last = Self.lineRange(ns, line: aiTransLines - 1) else { return }
-        let aligned = NSRange(location: 0, length: NSMaxRange(last))
-        ts.addAttributes([.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor],
-                         range: aligned)
-        ts.addAttributes([.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                          .foregroundColor: NSColor.labelColor], range: r)
-        scrollToCenter(aiAnswer, r)
-    }
 
     /// Claude's "N| line" answer → one translated line per lyric line
     /// (+ LRC stamps when the lyrics are synced), then "---" and the notes.
@@ -2230,116 +1055,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         return (lines, notes)
     }
 
-    // MARK: media keys
-
-    func wireMediaKeys() {
-        let cc = MPRemoteCommandCenter.shared()
-        cc.playCommand.addTarget { _ in Task { @MainActor in self.player.av.play() }; return .success }
-        cc.pauseCommand.addTarget { _ in Task { @MainActor in self.player.av.pause() }; return .success }
-        cc.togglePlayPauseCommand.addTarget { _ in Task { @MainActor in self.togglePlay() }; return .success }
-        cc.nextTrackCommand.addTarget { _ in Task { @MainActor in self.nextTrack() }; return .success }
-        cc.previousTrackCommand.addTarget { _ in Task { @MainActor in self.prevTrack() }; return .success }
-    }
-
-    func updateNowPlaying(_ t: Track) {
-        nowLabel.title = (t.loved == true ? "♥ " : "")
-            + "\(t.artist.isEmpty ? "" : t.artist + " — ")\(t.title)"
-        window.title = "\(t.title) — FooBar Swift"
-        var info: [String: Any] = [
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
-            MPNowPlayingInfoPropertyPlaybackRate: 1.0,
-        ]
-        if t.duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = t.duration }
-        if !t.title.isEmpty { info[MPMediaItemPropertyTitle] = t.title }
-        if !t.artist.isEmpty { info[MPMediaItemPropertyArtist] = t.artist }
-        if !t.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = t.album }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        // album art: async extract (AVAsset reads ID3 locally and over the
-        // loopback proxy), attach only if this track is still the current one
-        let trackURL = t.url
-        ArtworkCache.shared.image(for: trackURL) { [weak self] img in
-            print("artwork: " + (img == nil ? "none" : "OK \(img!.size)") + " for \(trackURL.lastPathComponent)")
-            guard let self, let img,
-                  self.queueIndex >= 0, self.queueIndex < self.filtered.count,
-                  self.filtered[self.queueIndex].url == trackURL,
-                  var info = MPNowPlayingInfoCenter.default().nowPlayingInfo,
-                  info[MPMediaItemPropertyArtwork] == nil else { return }
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        }
-        if LastFM.shared.isEnabled, !t.artist.isEmpty {
-            LastFM.shared.updateNowPlaying(artist: t.artist, title: t.title)
-        }
-    }
 
     // MARK: table
 
-    @objc func filterChanged() { applyFilter() }
-
-    @objc func toggleGroups() {
-        Config.shared.showGroups.toggle()
+    @objc func filterChanged() {
+        Config.shared.searchText = search.stringValue
         applyFilter()
     }
 
-    func applyFilter() {
-        let q = search.stringValue.lowercased()
-        let ff = folderFilter
-        filtered = lib.tracks.filter { t in
-            if let ff = ff, t.dirPath != ff && !t.dirPath.hasPrefix(ff + "/") { return false }
-            if q.isEmpty { return true }
-            return t.title.lowercased().contains(q) || t.artist.lowercased().contains(q)
-                || t.album.lowercased().contains(q)
-        }
-        if let key = sortKey {
-            filtered.sort { a, b in
-                let va: String, vb: String
-                switch key {
-                case "artist": va = a.artist; vb = b.artist
-                case "album":  va = a.album;  vb = b.album
-                case "path":   va = a.fullPath; vb = b.fullPath
-                case "plays":  va = String(format: "%09d", a.playcount ?? -1)
-                              vb = String(format: "%09d", b.playcount ?? -1)
-                case "love":   va = a.loved == true ? "1" : "0"
-                              vb = b.loved == true ? "1" : "0"
-                default:       va = a.title;  vb = b.title
-                }
-                let c = va.localizedCaseInsensitiveCompare(vb)
-                return sortAsc ? c == .orderedAscending : c == .orderedDescending
-            }
-        } else {
-            // default view: filename order by FULL path — identical order to
-            // the folder tree; localizedStandardCompare keeps natural 01<02
-            filtered.sort { a, b in
-                a.fullPath.localizedStandardCompare(b.fullPath) == .orderedAscending
-            }
-        }
-        rebuildRows()
-        if rows.count > 12 {
-            var dbg: [String] = []
-            var heads: [String] = []
-            for r in rows {
-                switch r { case .header(let h): heads.append(h)
-                           case .track(let i): if dbg.count < 8 { dbg.append("  t:" + filtered[i].title) } } }
-            let dup = heads.count - Set(heads).count
-            print("order: " + dbg.joined(separator: " | ") + " || headers=\(heads.count) dup=\(dup)")
-        }
-        print("filter: filtered=\(filtered.count) rows=\(rows.count)")
-        table?.reloadData()
+
+
+
+    /// folder groups make sense in file order; with a column sort they are
+    /// shown only if the user asked to keep them
+    var groupsShown: Bool {
+        Config.shared.showGroups && (sortKey == nil || sortKey == "path" || Config.shared.keepGroupsWhenSorted)
     }
 
     func rebuildRows() {
         rows = []
-        guard Config.shared.showGroups else {
+        guard groupsShown else {
             rows = filtered.indices.map { RowItem.track($0) }
             return
         }
-        // group headers are ALWAYS present, whatever the column sort is;
-        // group order is always by full path, rows inside a group keep
-        // the active sort order
+        // groups go in path order (reversed with a descending path sort);
+        // rows inside a group keep the active sort order
         var groups: [String: [Int]] = [:]
         for (i, t) in filtered.enumerated() { groups[t.dirPath, default: []].append(i) }
-        let dirs = groups.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        var dirs = groups.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        if sortKey == "path", !sortAsc { dirs.reverse() }
         for dir in dirs {
             let idxs = groups[dir]!
             rows.append(.header(filtered[idxs[0]].folder))
@@ -2357,80 +1101,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         return i
     }
 
-    func numberOfRows(in tv: NSTableView) -> Int { rows.count }
-
-    // group headers are rendered as plain rows (isGroupRow would add AppKit's
-    // section padding and make them look ~2 rows tall)
-    func tableView(_ tv: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .header = rows[row] { return 18 }
-        return 20
-    }
-
-    func tableView(_ tv: NSTableView, didClick col: NSTableColumn) {
-        if sortKey == col.identifier.rawValue {
-            if sortAsc { sortAsc = false }
-            else { sortKey = nil; sortAsc = true }   // third click: back to folders
-        } else {
-            sortKey = col.identifier.rawValue
-            sortAsc = true
-        }
-        Config.shared.sortKey = sortKey
-        Config.shared.sortAsc = sortAsc
-        for c in tv.tableColumns {
-            c.sortDescriptorPrototype = NSSortDescriptor(key: c.identifier.rawValue,
-                                                         ascending: sortAsc)
-        }
-        applyFilter()
-    }
-
-    func tableView(_ tv: NSTableView, viewFor col: NSTableColumn?, row: Int) -> NSView? {
-        if case .header(let folder) = rows[row] {
-            guard col?.identifier.rawValue == "title" else { return nil }
-            let id = NSUserInterfaceItemIdentifier("grouphdr")
-            let tf = (tv.makeView(withIdentifier: id, owner: self) as? NSTextField) ?? {
-                let t = NSTextField(labelWithString: "")
-                t.identifier = id
-                t.font = .systemFont(ofSize: 12, weight: .bold)
-                t.textColor = .labelColor
-                t.alignment = .center
-                t.lineBreakMode = .byTruncatingMiddle
-                return t
-            }()
-            tf.stringValue = folder
-            return tf
-        }
-        guard let fi = filteredIndex(forRow: row), let id = col?.identifier.rawValue else { return nil }
-        // hydrate last.fm state from the local cache without a network hit
-        if filtered[fi].loved == nil, LastFM.shared.isEnabled, !filtered[fi].artist.isEmpty,
-           let c = FmCache.shared.get(artist: filtered[fi].artist, title: filtered[fi].title) {
-            filtered[fi].playcount = c.playcount
-            filtered[fi].loved = c.loved
-        }
-        let t = filtered[fi]
-        let text: String
-        switch id {
-        case "love": text = t.loved == true ? "♥" : ""
-        case "title":
-            let pos = queue.positions(of: trackKey(t), keyOf: trackKey)
-            text = pos.isEmpty ? t.title : pos.map { "[\($0)]" }.joined() + " " + t.title
-        case "artist": text = t.artist
-        case "album": text = t.album
-        case "dur": text = t.duration > 0 ? fmt(t.duration) : ""
-        case "plays": text = (t.playcount ?? 0) > 0 ? String(t.playcount!) : ""
-        case "path": text = t.fullPath
-        default: text = ""
-        }
-        let cellId = NSUserInterfaceItemIdentifier("cell")
-        let tf = (tv.makeView(withIdentifier: cellId, owner: self) as? NSTextField) ?? {
-            let f = NSTextField(labelWithString: "")
-            f.identifier = cellId
-            f.lineBreakMode = .byTruncatingTail
-            f.font = .systemFont(ofSize: 12)
-            return f
-        }()
-        tf.stringValue = text
-        return tf
-    }
 }
 
 func fmt(_ s: TimeInterval) -> String {
@@ -2451,8 +1121,8 @@ extension AppDelegate: NSOutlineViewDataSource, NSOutlineViewDelegate {
             let isRemote = dir.hasPrefix("sftp://")
             let rootPath = isRemote ? (parseSftp(dir)?.path ?? dir)
                                     : (dir as NSString).expandingTildeInPath
-            let label = (isRemote ? "🌐 " : "📁 ") + (rootPath as NSString).lastPathComponent
-            let node = FolderNode(name: label, path: rootPath)
+            let label = (rootPath as NSString).lastPathComponent
+            let node = FolderNode(name: label, path: rootPath, icon: isRemote ? "server.rack" : "internaldrive")
             rootNodeByDir[dir] = node
             rootPathByDir[dir] = rootPath
             roots.append(node)
@@ -2471,10 +1141,13 @@ extension AppDelegate: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 break
             }
         }
+        let expanded = sessionReady && treeQuery.isEmpty ? expandedTreePaths() : Config.shared.treeExpanded
+        treeRestoring = true
         treeRoots = roots
         outline.reloadData()
         for r in roots { outline.expandItem(r) }
-        if !treeQuery.isEmpty { treeFilterChanged() }
+        treeRestoring = false
+        if sessionRestored { restoreTreeState(expanded: expanded) }
     }
 
     // MARK: tree filter input
@@ -2482,10 +1155,12 @@ extension AppDelegate: NSOutlineViewDataSource, NSOutlineViewDelegate {
     @objc func treeFilterChanged() {
         let q = treeSearch.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
         treeQuery = q
+        Config.shared.treeFilterText = treeSearch.stringValue
         if q.isEmpty {
             treeDisplayRoots = []
             outline.reloadData()
             for r in treeRoots { outline.expandItem(r) }
+            if !treeRestoring { restoreTreeState(expanded: Config.shared.treeExpanded) }
             return
         }
         treeDisplayRoots = treeRoots.compactMap { filterTree($0, q) }
@@ -2496,13 +1171,13 @@ extension AppDelegate: NSOutlineViewDataSource, NSOutlineViewDelegate {
     /// keep node if its name matches (with full subtree) or any descendant matches (with the matching branches)
     func filterTree(_ n: FolderNode, _ q: String) -> FolderNode? {
         if n.name.lowercased().contains(q) {
-            let c = FolderNode(name: n.name, path: n.path)
+            let c = FolderNode(name: n.name, path: n.path, icon: n.icon)
             fillClone(n, into: c)
             return c
         }
         let kept = n.children.compactMap { filterTree($0, q) }
         guard !kept.isEmpty else { return nil }
-        let c = FolderNode(name: n.name, path: n.path)
+        let c = FolderNode(name: n.name, path: n.path, icon: n.icon)
         for k in kept { fillClone(k, into: c.child(k.name, k.path)) }
         return c
     }
@@ -2523,28 +1198,50 @@ extension AppDelegate: NSOutlineViewDataSource, NSOutlineViewDelegate {
         guard let n = item as? FolderNode else { return true }
         return !n.children.isEmpty
     }
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        guard outline != nil, !treeRestoring, outline.selectedRow >= 0,
+              let node = outline.item(atRow: outline.selectedRow) as? FolderNode else { return }
+        guard folderFilter != node.path else { return }
+        folderFilter = node.path
+        Config.shared.folderFilterPath = node.path
+        applyFilter()
+    }
+
     func outlineView(_ ov: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let n = item as? FolderNode else { return nil }
         let id = NSUserInterfaceItemIdentifier("tnode")
-        let tf = (ov.makeView(withIdentifier: id, owner: self) as? NSTextField) ?? {
-            let t = NSTextField(labelWithString: "")
-            t.identifier = id
-            t.font = .systemFont(ofSize: 12)
-            t.lineBreakMode = .byTruncatingMiddle
-            return t
+        let cell = (ov.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? {
+            let c = NSTableCellView()
+            c.identifier = id
+            let iv = NSImageView()
+            let tf = NSTextField(labelWithString: "")
+            tf.font = .systemFont(ofSize: 13)
+            tf.lineBreakMode = .byTruncatingMiddle
+            for v in [iv, tf] as [NSView] {
+                v.translatesAutoresizingMaskIntoConstraints = false
+                c.addSubview(v)
+            }
+            NSLayoutConstraint.activate([
+                iv.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 2),
+                iv.centerYAnchor.constraint(equalTo: c.centerYAnchor),
+                iv.widthAnchor.constraint(equalToConstant: 18),
+                tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 5),
+                tf.trailingAnchor.constraint(equalTo: c.trailingAnchor, constant: -4),
+                tf.centerYAnchor.constraint(equalTo: c.centerYAnchor),
+            ])
+            c.imageView = iv
+            c.textField = tf
+            return c
         }()
-        tf.stringValue = n.name
-        return tf
-    }
-    func outlineViewSelectionDidChange(_ notification: Notification) {
-        guard outline != nil, outline.selectedRow >= 0,
-              let node = outline.item(atRow: outline.selectedRow) as? FolderNode else { return }
-        folderFilter = node.path
-        applyFilter()
+        cell.textField?.stringValue = n.name
+        cell.imageView?.image = UI.symbol(n.icon, 13, .regular)
+        cell.toolTip = n.path
+        return cell
     }
 
     @objc func clearFolderFilter() {
         folderFilter = nil
+        Config.shared.folderFilterPath = ""
         outline?.deselectAll(nil)
         applyFilter()
     }
@@ -2590,21 +1287,3 @@ MainActor.assumeIsolated {
     app.run()
 }
 
-// click on a line in the lyrics or in the translation → highlight + scroll the
-// matching line in both (paused or playing)
-extension AppDelegate: NSTextViewDelegate {
-    func textViewDidChangeSelection(_ n: Notification) {
-        guard let tv = n.object as? NSTextView,
-              let ev = NSApp.currentEvent?.type, ev == .leftMouseDown || ev == .leftMouseUp else { return }
-        let ns = tv.string as NSString
-        let i = Self.lineIndex(ns, at: tv.selectedRange().location)
-        if tv === lyricsText {
-            guard i < lyricLineCount() else { return }
-            highlightLyricsLine(i)
-            highlightTranslationLine(i)
-        } else if tv === aiAnswer, aiMode == .translation, i < aiTransLines {
-            highlightTranslationLine(i)
-            highlightLyricsLine(i)
-        }
-    }
-}

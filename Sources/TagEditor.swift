@@ -542,6 +542,7 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
         v.artist = track.artist; v.title = track.title; v.album = track.album
         v.durationMs = track.duration > 0 ? String(Int(track.duration * 1000)) : ""
         v.lyrics = track.lyrics ?? ""
+        loadingSameTrack = false
         fill(v, track: track)
         pathField?.stringValue = track.fullPath
         pathField?.toolTip = track.fullPath
@@ -561,7 +562,9 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
                 if m.title.isEmpty { m.title = track.title }
                 if m.album.isEmpty { m.album = track.album }
                 if m.durationMs.isEmpty { m.durationMs = v.durationMs }
+                self.loadingSameTrack = true    // keep whatever the user typed meanwhile
                 self.fill(m, track: track)
+                self.loadingSameTrack = false
                 self.setBusy(false, "")
             case .failure(let e):
                 // still editable, but say so: unread fields would be wiped on save
@@ -589,7 +592,10 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
         set("durationMs", v.durationMs)
         // no embedded lyrics → offer the cached LRCLIB/Genius text for embedding
         let cached = LyricsCache.shared.get(artist: track.artist, title: track.title)
-        lyricsView?.string = v.lyrics.isEmpty ? (cached?.synced ?? cached?.plain ?? "") : v.lyrics
+        let lyr = v.lyrics.isEmpty ? (cached.map { $0.synced.isEmpty ? $0.plain : $0.synced } ?? "") : v.lyrics
+        if loadingSameTrack, let tv = lyricsView, tv.string != shownLyrics { return }   // user is editing it
+        lyricsView?.string = lyr
+        shownLyrics = lyr
     }
 
     private func setBusy(_ busy: Bool, _ msg: String) {
@@ -597,7 +603,18 @@ final class TagEditorWindow: NSObject, NSWindowDelegate {
         statusLabel?.stringValue = msg
     }
 
-    private func set(_ k: String, _ v: String) { fields[k]?.stringValue = v }
+    /// what the editor itself last put into each field — a field the user has
+    /// already changed is never overwritten when the real tags arrive later
+    private var shown: [String: String] = [:]
+    private var shownLyrics = ""
+
+    private func set(_ k: String, _ v: String) {
+        guard let f = fields[k] else { return }
+        if let was = shown[k], f.stringValue != was, f.window != nil, loadingSameTrack { return }
+        f.stringValue = v
+        shown[k] = v
+    }
+    private var loadingSameTrack = false
 
     // MARK: Last.fm row
 

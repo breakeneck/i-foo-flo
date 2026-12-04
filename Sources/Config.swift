@@ -98,6 +98,12 @@ final class Config {
         get { d.object(forKey: "cfg.show_groups") as? Bool ?? true }
         set { d.set(newValue, forKey: "cfg.show_groups") }
     }
+    /// keep the folder groups even when the list is sorted by a column
+    /// (default: groups only in file order, where they make sense)
+    var keepGroupsWhenSorted: Bool {
+        get { d.bool(forKey: "cfg.keep_groups_sorted") }
+        set { d.set(newValue, forKey: "cfg.keep_groups_sorted") }
+    }
     /// "off" | "once" (stop after current, then clear) | "always" (stop after every track)
     var stopAfterMode: String {
         get { d.string(forKey: "cfg.stop_after_mode") ?? "off" }
@@ -120,6 +126,24 @@ final class Config {
     var splitPos1: Double {
         get { d.object(forKey: "cfg.split1") as? Double ?? 0 }
         set { d.set(newValue, forKey: "cfg.split1") }
+    }
+    /// side pane widths (the playlist takes the rest) + sidebar visibility
+    var treeWidth: Double {
+        get { d.object(forKey: "cfg.tree_w") as? Double ?? (splitPos0 > 120 ? splitPos0 : 240) }
+        set { d.set(newValue, forKey: "cfg.tree_w") }
+    }
+    var lyricsWidth: Double {
+        get { d.object(forKey: "cfg.lyrics_w") as? Double ?? 460 }
+        set { d.set(newValue, forKey: "cfg.lyrics_w") }
+    }
+    var treeVisible: Bool {
+        get { d.object(forKey: "cfg.tree_visible") as? Bool ?? true }
+        set { d.set(newValue, forKey: "cfg.tree_visible") }
+    }
+    /// was the player playing when the app went away (→ resume on launch)
+    var wasPlaying: Bool {
+        get { d.bool(forKey: "cfg.was_playing") }
+        set { d.set(newValue, forKey: "cfg.was_playing") }
     }
     var searchText: String {
         get { d.string(forKey: "cfg.search_text") ?? "" }

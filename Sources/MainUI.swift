@@ -228,6 +228,7 @@ extension AppDelegate {
                                   #selector(toggleTree))
         let lyrItem = toggleItem(.fbLyrics, "quote.bubble", "Лірика", "Показати / сховати тексти пісень (⌘L)",
                                  #selector(toggleLyrics))
+        treeItem.isNavigational = true        // sits at the far left, before the title
         treeToolbarItem = treeItem
         lyricsToolbarItem = lyrItem
         sshButton = pillButton(action: #selector(sshReconnect))
@@ -245,6 +246,7 @@ extension AppDelegate {
         tb.delegate = self
         tb.displayMode = .iconOnly
         tb.allowsUserCustomization = false
+        tb.centeredItemIdentifiers = [.fbSearch]   // the search belongs to the playlist in the middle
         window.toolbar = tb
 
         // ---- playlist table

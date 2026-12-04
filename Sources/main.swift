@@ -1072,6 +1072,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         Config.shared.showGroups && (sortKey == nil || sortKey == "path" || Config.shared.keepGroupsWhenSorted)
     }
 
+    /// group title = the folder's whole path inside the library
+    /// ("Fatboy Slim › 1996 - Album › CD 1"), so nested discs say whose they are
+    func groupTitle(forDir dir: String) -> String {
+        for d in Config.shared.libraryDirs {
+            let root = parseSftp(d)?.path ?? (d as NSString).expandingTildeInPath
+            if dir.hasPrefix(root + "/") {
+                return dir.dropFirst(root.count + 1).split(separator: "/").joined(separator: "  ›  ")
+            }
+        }
+        return (dir as NSString).lastPathComponent
+    }
+
     func rebuildRows() {
         rows = []
         guard groupsShown else {
@@ -1086,7 +1098,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         if sortKey == "path", !sortAsc { dirs.reverse() }
         for dir in dirs {
             let idxs = groups[dir]!
-            rows.append(.header(filtered[idxs[0]].folder))
+            rows.append(.header(groupTitle(forDir: dir)))
             rows.append(contentsOf: idxs.map { RowItem.track($0) })
         }
     }

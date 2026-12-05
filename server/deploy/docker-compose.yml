@@ -1,0 +1,10 @@
+services:
+  lastfm:
+    build: .
+    container_name: lastfm_live
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:8099:8000"
+    volumes:
+      - ./data:/data

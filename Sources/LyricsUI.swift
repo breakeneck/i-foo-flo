@@ -219,7 +219,9 @@ extension AppDelegate {
         var rect = lm.boundingRect(forGlyphRange: glyphs, in: tc)
         rect.origin.x += lyricsText.textContainerOrigin.x
         rect.origin.y += lyricsText.textContainerOrigin.y
-        pop.show(relativeTo: rect, of: lyricsText, preferredEdge: .maxY)
+        // the text view is flipped: .minY is the word's top edge, so the hint opens
+        // above the word and doesn't cover the lines still to be read
+        pop.show(relativeTo: rect, of: lyricsText, preferredEdge: .minY)
     }
 
     /// popup text + size (also when the glossary arrives while it is open).

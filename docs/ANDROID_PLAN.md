@@ -227,15 +227,18 @@ APK викладається за шляхом із `mobile/README.md` (`/dl/foo
 (найімовірніше у фазі 3).
 
 ### Фаза 0. Один скан-скрипт (зміни лише на десктопі)
-- [ ] `shared/scan.py`: обхід, теги, кеш v2, розбір назв за §4.2.
-- [ ] Перевірка до перемикання: запустити `scan.py` на .29 і порівняти з теперішнім
+- [x] `shared/scan.py`: обхід, теги, кеш v2, розбір назв за §4.2.
+- [x] Перевірка до перемикання: запустити `scan.py` на .29 і порівняти з теперішнім
       `library.json` по всій бібліотеці (скрипт порівняння в `shared/compare_snapshot.py`).
       Розбіжностей має бути нуль, або кожна пояснена.
-- [ ] `Library.swift`: `scanRemote` читає вивід `scan.py`; `find`, `tagScript` і розбір шляху
+- [x] `Library.swift`: `scanRemote` читає вивід `scan.py`; `find`, `tagScript` і розбір шляху
       з Swift прибрати. `build.sh` копіює `shared/scan.py` у ресурси застосунку.
-- [ ] `shared/query_title_vectors.json` для `cleanQueryTitle`.
+- [x] `shared/query_title_vectors.json` для `cleanQueryTitle`.
 - **Готово, коли** десктоп після перемикання пише в лог `scan: library unchanged`, а рескан
   однієї папки працює як раніше.
+- **Зроблено 2026-12-05.** 2862 треки, нуль розбіжностей з `library.json`. Заодно виправлено
+  рескан папки: раніше назви рахувалися відносно самої папки, тепер відносно кореня бібліотеки
+  (другий аргумент `scan.py`).
 
 ### Фаза 1. SSH-транспорт
 - [ ] Залежності `mobile/`: `dartssh2`, `connectivity_plus`, `mobile_scanner`, `audio_service`

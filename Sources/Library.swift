@@ -158,7 +158,7 @@ final class Library {
             for dir in dirs {
                 if let r = parseSftp(dir) {
                     if path == r.path || path.hasPrefix(r.path + "/") {
-                        fresh = await scanRemote(host: r.host, root: path)
+                        fresh = await scanRemote(host: r.host, root: r.path, sub: path)
                     } else if r.path.hasPrefix(path + "/") {
                         fresh.append(contentsOf: await scanRemote(host: r.host, root: r.path))
                     }
@@ -225,258 +225,43 @@ final class Library {
 
     // MARK: remote (ssh)
 
-    private func scanRemote(host: String, root: String) async -> [Track] {
-        let names = AudioExt.allowed.map { "-iname '*.\($0)'" }.joined(separator: " -o ")
-        let cmd = "find \(sqt(root)) -type f \\( \(names) \\) 2>/dev/null"
-        guard let out = try? await Ssh.run(host: host, command: cmd) else {
-            print("ssh find FAILED host=\(host)")
+    /// One SSH call runs the bundled shared/scan.py on the server: it walks the tree,
+    /// reads tags (server-side cache) and applies the path→artist/title/album/folder
+    /// naming rules, printing one JSON object per line. Failure → [] (the caller keeps
+    /// the snapshot).
+    /// `sub`: scan only this folder inside `root` (folder rescan); artist / album
+    /// are still derived from the path relative to the library root
+    private func scanRemote(host: String, root: String, sub: String? = nil) async -> [Track] {
+        guard let url = Bundle.main.url(forResource: "scan", withExtension: "py"),
+              let script = try? String(contentsOf: url, encoding: .utf8) else {
+            print("scan.py missing from app bundle Resources")
             return []
         }
-        print("ssh find ok: \(out.split(separator: "\n").count) files")
-        let tags = await fetchRemoteTags(host: host, root: root)
-        print("ssh tags ok: \(tags.count) files tagged")
+        let args = sqt(root) + (sub.map { " " + sqt($0) } ?? "")
+        let cmd = "python3 - \(args) <<'FBS_PY'\n\(script)\nFBS_PY"
+        guard let out = try? await Ssh.run(host: host, command: cmd, timeout: 300) else {
+            print("ssh scan FAILED host=\(host)")
+            return []
+        }
         var outTracks: [Track] = []
         for line in out.split(separator: "\n") {
-            let path = String(line)
-            // hierarchy relative to the library root decides artist/album:
-            // root/<Artist>/<file>            → parent = artist
-            // root/<Artist>/<Album>/<file>    → grandparent = artist, parent = album
-            // root/<Collection>/<Artist>/<Album>/<file> works too
-            let rel = path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path
-            let segs = rel.split(separator: "/").map(String.init)
-            let file = segs.last ?? path
-            let parent = segs.count >= 2 ? segs[segs.count - 2] : ""
-            let grandparent = segs.count >= 3 ? segs[segs.count - 3] : ""
-            let base = (file as NSString).deletingPathExtension
-            var artist = "", title = base
-            if let comma = base.firstIndex(of: ",") {
-                artist = String(base[..<comma]).trimmingCharacters(in: .whitespaces)
-                title = String(base[base.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
-            } else {
-                let parts = base.components(separatedBy: " - ")
-                if parts.count >= 2, parts[0].allSatisfy({ $0.isNumber }), parts[0].count <= 4 {
-                    // numeric track prefix: "07 - Title" or "001 - Artist - Title"
-                    if parts.count >= 3 {
-                        artist = parts[1]
-                        title = parts.dropFirst(2).joined(separator: " - ")
-                    } else {
-                        title = parts[1]
-                    }
-                } else if parts.count >= 2 {
-                    artist = parts[0]
-                    title = parts.dropFirst().joined(separator: " - ")
-                }
-            }
-            title = cleanName(title)
-            // path-derived fallbacks: grandparent wins as artist when it exists
-            let generic = parent.range(of: #"^(albums?|disc\s*\d*|cd\s*\d*|bonus.*)$"#,
-                                       options: [.regularExpression, .caseInsensitive]) != nil
-            if artist.isEmpty {
-                if !grandparent.isEmpty { artist = grandparent }
-                else if !generic { artist = parent }
-            }
-            // parent dir is an album when there is a deeper artist level
-            var album = ""
-            if !grandparent.isEmpty && !generic { album = cleanName(parent) }
-            // grouping header stays path-derived; tags only fill artist/title/album/duration
-            let folder = !album.isEmpty ? album : cleanName(parent)
-            // ID3 tags win over filename/path guessing
-            var dur: TimeInterval = 0
-            var embeddedLyrics: String?
-            if let tg = tags[path] {
-                if !tg.artist.isEmpty { artist = tg.artist }
-                if !tg.title.isEmpty { title = tg.title }
-                if !tg.album.isEmpty { album = tg.album }
-                dur = tg.duration
-                embeddedLyrics = tg.lyrics
-            }
-            outTracks.append(Track(url: URL(string: "about:blank")!, title: title,
-                                   artist: artist, album: album, duration: dur,
-                                   remotePath: path, folder: folder,
-                                   playcount: nil, loved: nil, lyrics: embeddedLyrics))
+            guard let data = line.data(using: .utf8),
+                  let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let path = o["p"] as? String else { continue }
+            // "lyrics" is present only when the file had a tag entry (old: tags[path] != nil)
+            outTracks.append(Track(url: URL(string: "about:blank")!,
+                                   title: o["title"] as? String ?? "",
+                                   artist: o["artist"] as? String ?? "",
+                                   album: o["album"] as? String ?? "",
+                                   duration: TimeInterval(o["duration"] as? Int ?? 0),
+                                   remotePath: path,
+                                   folder: o["folder"] as? String ?? "",
+                                   playcount: nil, loved: nil,
+                                   lyrics: o["lyrics"] as? String))
         }
+        print("ssh scan ok: \(outTracks.count) tracks")
         return outTracks
     }
-}
-
-// MARK: remote ID3 tags (read server-side in one ssh call)
-
-struct RemoteTag {
-    var artist = "", title = "", album = "", lyrics = ""
-    var duration: TimeInterval = 0
-}
-
-private let tagScript = #"""
-import os, sys, struct, json, subprocess
-
-def synchsafe(b):
-    return (b[0]<<21)|(b[1]<<14)|(b[2]<<7)|b[3]
-
-def dec_text(body):
-    if not body: return ""
-    enc = body[0]
-    try:
-        if enc == 0: s = body[1:].decode("latin1")
-        elif enc == 1: s = body[1:].decode("utf-16", errors="replace")
-        elif enc == 2: s = body[1:].decode("utf-16-be", errors="replace")
-        else: s = body[1:].decode("utf-8", errors="replace")
-    except Exception:
-        s = body[1:].decode("latin1", errors="replace")
-    return s.strip("\x00").strip()
-
-def uslt_text(body):
-    # [enc][lang(3)][desc]\x00[text]  — some taggers store full LRC here
-    if not body: return ""
-    enc = body[0]
-    rest = body[1:]
-    try:
-        rest2 = rest[3:]  # drop language code
-        if enc in (1, 2):
-            i = 0
-            while i+1 < len(rest2):
-                if rest2[i] == 0 and rest2[i+1] == 0: break
-                i += 2
-            txt = rest2[i+2:]
-            return txt.decode("utf-16" if enc == 1 else "utf-16-be",
-                              errors="replace").strip("\x00").strip()
-        i = rest2.find(b"\x00")
-        txt = rest2[i+1:] if i >= 0 else rest2
-        return txt.decode("latin1" if enc == 0 else "utf-8",
-                          errors="replace").strip("\x00").strip()
-    except Exception:
-        return dec_text(body)
-
-def id3(path):
-    with open(path, "rb") as fh:
-        h = fh.read(10)
-        if h[:3] != b"ID3": return None
-        ver = h[3]; flags = h[5]
-        size = synchsafe(h[6:10])
-        data = fh.read(size)
-    if ver >= 3 and (flags & 0x40):  # extended header
-        eh = synchsafe(data[0:4]) if ver == 4 else struct.unpack(">I", data[0:4])[0]
-        data = data[4+eh:]
-    fidlen = 3 if ver == 2 else 4
-    hdrlen = fidlen + (3 if ver == 2 else 6)
-    out = {}
-    p = 0
-    while p + hdrlen <= len(data) and data[p] != 0:
-        fid = data[p:p+fidlen].decode("latin1").rstrip("\x00")
-        if ver >= 4: sz = synchsafe(data[p+4:p+8])
-        elif ver == 3: sz = struct.unpack(">I", data[p+4:p+8])[0]
-        else: sz = (data[p+3]<<16)|(data[p+4]<<8)|data[p+5]
-        if sz == 0 or p+hdrlen+sz > len(data): break
-        body = data[p+hdrlen:p+hdrlen+sz]
-        if fid in ("TPE1","TP1") and "artist" not in out: out["artist"] = dec_text(body)
-        elif fid in ("TIT2","TT2") and "title" not in out: out["title"] = dec_text(body)
-        elif fid in ("TALB","TAL") and "album" not in out: out["album"] = dec_text(body)
-        elif fid in ("TLEN","TLE") and "duration" not in out:
-            try: out["duration"] = int(dec_text(body))//1000
-            except Exception: pass
-        elif fid in ("USLT","ULT") and "lyrics" not in out: out["lyrics"] = uslt_text(body)
-        p += hdrlen + sz
-    return out
-
-def flac_tags(path):
-    with open(path, "rb") as fh:
-        if fh.read(4) != b"fLaC": return None
-        out = {}
-        while True:
-            hb = fh.read(4)
-            if len(hb) < 4: break
-            btype = hb[0] & 0x7f; last = hb[0] & 0x80
-            sz = int.from_bytes(hb[1:4], "big")   # FLAC block length is big-endian
-            block = fh.read(sz)
-            if btype == 4:  # VORBIS_COMMENT
-                p = 0
-                p += int.from_bytes(block[p:p+4], "little") + 4  # vendor
-                n = int.from_bytes(block[p:p+4], "little"); p += 4
-                for _ in range(n):
-                    l = int.from_bytes(block[p:p+4], "little"); p += 4
-                    c = block[p:p+l]; p += l
-                    try: s = c.decode("utf-8")
-                    except Exception: continue
-                    if "=" not in s: continue
-                    k, v = s.split("=", 1)
-                    k = k.upper()
-                    if k == "ARTIST" and "artist" not in out: out["artist"] = v
-                    elif k == "TITLE" and "title" not in out: out["title"] = v
-                    elif k == "ALBUM" and "album" not in out: out["album"] = v
-                    elif k == "LENGTH" and "duration" not in out:
-                        try: out["duration"] = int(v)//1000
-                        except Exception: pass
-                    elif k in ("LYRICS","UNSYNCEDLYRICS") and "lyrics" not in out: out["lyrics"] = v
-            if last: break
-        return out
-
-# Tag cache keyed by (mtime, size): reading headers of thousands of files on a
-# cold HDD takes ~20 s; a stat walk + cache hit takes well under a second.
-root = sys.argv[1]
-cache_path = os.path.expanduser("~/.cache/foobar-swift-tags.json")
-try:
-    with open(cache_path, "r", encoding="utf-8") as fh: cache = json.load(fh)
-except Exception:
-    cache = {}
-exts = (".mp3", ".m4a", ".aac", ".flac", ".wav")
-fresh = {}
-for d, _, files in os.walk(root):
-    for name in files:
-        if not name.lower().endswith(exts): continue
-        fp = os.path.join(d, name)
-        try:
-            st = os.stat(fp)
-        except OSError:
-            continue
-        key = fp.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
-        sig = [int(st.st_mtime), st.st_size]
-        c = cache.get(key)
-        if c and c[0] == sig:
-            t = c[1]
-        else:
-            t = None
-            try:
-                if fp.lower().endswith(".flac"):
-                    t = flac_tags(fp)
-                if t is None:
-                    t = id3(fp)
-            except Exception:
-                t = None
-            t = t or {}
-        fresh[key] = [sig, t]
-        print(json.dumps({"p": fp, "t": t}, ensure_ascii=False))
-# keep entries of other roots, replace this root's
-merged = {k: v for k, v in cache.items() if not k.startswith(root.rstrip("/") + "/")}
-merged.update(fresh)
-try:
-    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-    tmp = cache_path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh: json.dump(merged, fh, ensure_ascii=False)
-    os.replace(tmp, cache_path)
-except Exception:
-    pass
-"""#
-
-func fetchRemoteTags(host: String, root: String) async -> [String: RemoteTag] {
-    let cmd = "python3 - \(sqt(root)) <<'FBS_PY'\n\(tagScript)\nFBS_PY"
-    guard let out = try? await Ssh.run(host: host, command: cmd, timeout: 300) else {
-        print("ssh tag fetch FAILED host=\(host)")
-        return [:]
-    }
-    var map: [String: RemoteTag] = [:]
-    for line in out.split(separator: "\n") {
-        guard let data = line.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let p = obj["p"] as? String,
-              let t = obj["t"] as? [String: Any] else { continue }
-        var tag = RemoteTag()
-        tag.artist = (t["artist"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-        tag.title = (t["title"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-        tag.album = (t["album"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-        tag.lyrics = (t["lyrics"] as? String) ?? ""
-        tag.duration = TimeInterval(t["duration"] as? Int ?? 0)
-        map[p] = tag
-    }
-    return map
 }
 
 /// strip "01 - " track prefixes and trailing "(2000)" years from display names

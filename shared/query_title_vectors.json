@@ -1,0 +1,130 @@
+[
+  {
+    "input" : "Song",
+    "output" : "Song"
+  },
+  {
+    "input" : "01. Song",
+    "output" : "Song"
+  },
+  {
+    "input" : "07 - Song",
+    "output" : "Song"
+  },
+  {
+    "input" : "3_Song",
+    "output" : "Song"
+  },
+  {
+    "input" : "  05.  Song  ",
+    "output" : "Song"
+  },
+  {
+    "input" : "1-Song",
+    "output" : "Song"
+  },
+  {
+    "input" : "12.Song",
+    "output" : "Song"
+  },
+  {
+    "input" : "123. Song",
+    "output" : "Song"
+  },
+  {
+    "input" : "1234. Song",
+    "output" : "1234. Song"
+  },
+  {
+    "input" : "1999 - Song",
+    "output" : "1999 - Song"
+  },
+  {
+    "input" : "Song (1999)",
+    "output" : "Song"
+  },
+  {
+    "input" : "Song (2024)",
+    "output" : "Song"
+  },
+  {
+    "input" : "Song (1850)",
+    "output" : "Song (1850)"
+  },
+  {
+    "input" : "Song (2100)",
+    "output" : "Song (2100)"
+  },
+  {
+    "input" : "Song  (2001)  ",
+    "output" : "Song"
+  },
+  {
+    "input" : "Song (1999) live",
+    "output" : "Song (1999) live"
+  },
+  {
+    "input" : "Song (1999) (2005)",
+    "output" : "Song (1999)"
+  },
+  {
+    "input" : "Song 2001 live",
+    "output" : "Song 2001 live"
+  },
+  {
+    "input" : "07. Song (1999)",
+    "output" : "Song"
+  },
+  {
+    "input" : "Пісня (2005)",
+    "output" : "Пісня"
+  },
+  {
+    "input" : "03 - Пісня",
+    "output" : "Пісня"
+  },
+  {
+    "input" : "  Назва  ",
+    "output" : "Назва"
+  },
+  {
+    "input" : "07",
+    "output" : "07"
+  },
+  {
+    "input" : "07.",
+    "output" : ""
+  },
+  {
+    "input" : "1999",
+    "output" : "1999"
+  },
+  {
+    "input" : "(1999)",
+    "output" : ""
+  },
+  {
+    "input" : "",
+    "output" : ""
+  },
+  {
+    "input" : "   ",
+    "output" : ""
+  },
+  {
+    "input" : "A.B.C",
+    "output" : "A.B.C"
+  },
+  {
+    "input" : "99 Luftballons",
+    "output" : "99 Luftballons"
+  },
+  {
+    "input" : "5.1 Surround",
+    "output" : "1 Surround"
+  },
+  {
+    "input" : "01 Song",
+    "output" : "01 Song"
+  }
+]

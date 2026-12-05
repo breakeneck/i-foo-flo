@@ -19,6 +19,9 @@ if [ -f "$GLYPH" ]; then
         || echo "warn: icon build failed, continuing"
 fi
 
+# server-side scan script: single source of truth, shared with the Android client
+cp shared/scan.py "$APP/Contents/Resources/scan.py"
+
 cat > "$APP/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -57,11 +57,13 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         delBtn.bezelStyle = .rounded
         let rescanBtn = NSButton(title: "Рескан", target: self, action: #selector(rescan))
         rescanBtn.bezelStyle = .rounded
+        let phoneBtn = NSButton(title: "Підключити телефон…", target: self, action: #selector(connectPhone))
+        phoneBtn.bezelStyle = .rounded
         let hint = NSTextField(wrappingLabelWithString:
             "Локальні теки та sftp:// адреси (напр. sftp://server/home/server/hdd/media/Music).")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
-        let btnRow = NSStackView(views: [addBtn, delBtn, rescanBtn, NSView()])
+        let btnRow = NSStackView(views: [addBtn, delBtn, rescanBtn, NSView(), phoneBtn])
         btnRow.orientation = .horizontal
         btnRow.translatesAutoresizingMaskIntoConstraints = false
         groupsCheck = NSButton(checkboxWithTitle: "Показувати групи за папками в плейлисті",
@@ -236,6 +238,10 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     @objc private func rescan() {
         AppDelegate.shared?.lib.scan()
+    }
+
+    @objc private func connectPhone() {
+        PhoneSetup.shared.present(from: window)
     }
 
     @objc private func saveGroups() {

@@ -44,6 +44,23 @@ final class Config {
         get { d.object(forKey: "cfg.fm_enabled") as? Bool ?? true }
         set { d.set(newValue, forKey: "cfg.fm_enabled") }
     }
+    /// "Підключити телефон": SSH address/port/user/root as the phone sees them
+    var phoneHost: String {
+        get { d.string(forKey: "cfg.phone_host") ?? "" }
+        set { d.set(newValue, forKey: "cfg.phone_host") }
+    }
+    var phonePort: Int {
+        get { d.object(forKey: "cfg.phone_port") as? Int ?? 0 }
+        set { d.set(newValue, forKey: "cfg.phone_port") }
+    }
+    var phoneUser: String {
+        get { d.string(forKey: "cfg.phone_user") ?? "" }
+        set { d.set(newValue, forKey: "cfg.phone_user") }
+    }
+    var phoneRoot: String {
+        get { d.string(forKey: "cfg.phone_root") ?? "" }
+        set { d.set(newValue, forKey: "cfg.phone_root") }
+    }
     var geniusToken: String {
         get { d.string(forKey: "cfg.lyrics_genius_token") ?? "" }
         set { d.set(newValue, forKey: "cfg.lyrics_genius_token") }

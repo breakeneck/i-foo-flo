@@ -4,9 +4,11 @@ import 'package:just_audio_background/just_audio_background.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
+import 'connection_screen.dart' show sshStateColor;
 import 'diagnostics.dart';
 import 'library_db.dart';
 import 'settings_screen.dart';
+import 'transport/ssh_session.dart';
 
 /// Desktop-like layout: folder tree in a slide-in drawer, main list shows ALL
 /// tracks under the selected dir recursively, grouped by folder (like FooQt's
@@ -220,6 +222,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
         title: Text(_dir == _root ? _root.split('/').last : _shortDir('$_dir/x'),
             overflow: TextOverflow.ellipsis),
         actions: [
+          // only when SSH is configured; users on the old agent see nothing
+          ValueListenableBuilder<bool>(
+            valueListenable: SshSession.instance.configured,
+            builder: (context, on, _) => !on
+                ? const SizedBox.shrink()
+                : ValueListenableBuilder<SshState>(
+                    valueListenable: SshSession.instance.state,
+                    builder: (context, s, _) => IconButton(
+                      tooltip: s.error == null ? 'SSH' : 'SSH: ${s.error}',
+                      icon: Icon(Icons.circle,
+                          size: 14, color: sshStateColor(s)),
+                      onPressed: SshSession.instance.checkNow,
+                    ),
+                  ),
+          ),
           IconButton(
               icon: Icon(_searchVisible ? Icons.search_off : Icons.search),
               onPressed: _toggleSearch),

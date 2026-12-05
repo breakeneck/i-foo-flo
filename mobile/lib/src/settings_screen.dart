@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
+import 'connection_screen.dart';
 
 /// Settings screen: rescan, music root, theme, connection/unpair.
 class SettingsScreen extends StatelessWidget {
@@ -113,6 +114,15 @@ class SettingsScreen extends StatelessWidget {
             leading: const Icon(Icons.link),
             title: const Text('Підключення'),
             subtitle: Text(client.base.toString()),
+          ),
+          ListTile(
+            leading: const Icon(Icons.vpn_key_outlined),
+            title: const Text('SSH-підключення'),
+            subtitle: const Text('QR, ключ, перевірка, ключ сервера'),
+            onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const ConnectionScreen())),
           ),
           ListTile(
             leading: const Icon(Icons.link_off),

@@ -16,6 +16,10 @@ dependencies:
   flutter_secure_storage: ^9.0.0
   just_audio_background: ^0.0.1-beta.17
   shared_preferences: ^2.5.5
+  dartssh2: ^4.3.0
+  pinenacl: ^0.6.0
+  connectivity_plus: ^7.3.2
+  mobile_scanner: ^7.5.0
 
 dev_dependencies:
   flutter_test:

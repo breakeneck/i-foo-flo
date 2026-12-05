@@ -9,6 +9,7 @@ import 'src/api_client.dart';
 import 'src/diagnostics.dart';
 import 'src/library_screen.dart';
 import 'src/pairing_screen.dart';
+import 'src/transport/ssh_session.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,6 +23,9 @@ Future<void> main() async {
     // background init must never block startup
     debugPrint('JustAudioBackground init failed: $e');
   }
+  // SSH monitor (idle unless SSH is configured)
+  unawaited(SshSession.instance.start().catchError(
+      (Object e) => debugPrint('SSH start failed: $e')));
   Diag.runGuarded(() {
     Diag.instance.log('main() started');
     runApp(const FooFloApp());

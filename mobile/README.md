@@ -43,12 +43,29 @@ Android (Flutter)                    music server (ha)
 - Remote: WireGuard to the LAN, or SSH tunnel (`ssh -L 45601:127.0.0.1:45601 ha`).
 - Never expose the port to WAN.
 
-## Build
+## Build and publish
+
+Run on the build machine (Linux, from a clone of this repo):
 
 ```bash
-JAVA_HOME=~/dev/android-tools/jdk17 ANDROID_HOME=~/dev/android-tools/android-sdk \
-  flutter build apk --debug
+PUBLISH_HOST=<ssh alias of the web server> mobile/tools/publish_apk.sh
 ```
+
+Optional env: `JAVA_HOME`, `ANDROID_HOME`, `FLUTTER`, `GRADLE_OPTS`,
+`PUBLISH_DIR`, `PUBLIC_BASE`, `NOTES` (default: subject of the last commit
+touching `mobile/`), `ALLOW_DIRTY=1`. The build number is
+`git rev-list --count HEAD`, the version name comes from `pubspec.yaml`.
+
+The script builds a debug APK (signed with the build machine's debug key, so
+it installs over the existing app), uploads `foofloo-<code>.apk`, then
+`latest.json`, and keeps the 3 newest APKs on the server.
+
+How updates reach the phone: on start FooFlo silently fetches
+`<PUBLIC_BASE>/latest.json`; if its `version_code` is higher than the
+installed one it offers the update (also available from Settings, "Перевірити
+оновлення"). The APK is downloaded, checked against the size and sha256 from
+the manifest, and handed to the system installer; on first use Android asks
+to allow installs from FooFlo.
 
 ## Roadmap
 

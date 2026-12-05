@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
@@ -8,6 +10,7 @@ import 'connection_screen.dart' show sshStateColor;
 import 'diagnostics.dart';
 import 'library_db.dart';
 import 'settings_screen.dart';
+import 'update/update_prompt.dart';
 import 'transport/ssh_session.dart';
 
 /// Desktop-like layout: folder tree in a slide-in drawer, main list shows ALL
@@ -50,6 +53,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void initState() {
     super.initState();
     _boot();
+    // silent update check at app start; never blocks, errors are ignored
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(checkForUpdate(context));
+    });
   }
 
   @override

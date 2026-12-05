@@ -3,6 +3,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
 import 'connection_screen.dart';
+import 'update/update_prompt.dart';
+import 'update/updater.dart';
 
 /// Settings screen: rescan, music root, theme, connection/unpair.
 class SettingsScreen extends StatelessWidget {
@@ -28,6 +30,12 @@ class SettingsScreen extends StatelessWidget {
       required this.onRescan,
       required this.onRootChanged,
       required this.onLogout});
+
+  static Future<String> _installedVersion() async {
+    final name = await Updater.installedVersionName();
+    final code = await Updater.installedVersionCode();
+    return 'Версія $name ($code)';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -124,6 +132,16 @@ class SettingsScreen extends StatelessWidget {
                 MaterialPageRoute(
                     builder: (_) => const ConnectionScreen())),
           ),
+          if (Updater.supported)
+            ListTile(
+              leading: const Icon(Icons.system_update),
+              title: const Text('Перевірити оновлення'),
+              subtitle: FutureBuilder<String>(
+                future: _installedVersion(),
+                builder: (_, snap) => Text(snap.data ?? '…'),
+              ),
+              onTap: () => checkForUpdate(context, manual: true),
+            ),
           ListTile(
             leading: const Icon(Icons.link_off),
             title: const Text('Від\'єднати пристрій'),

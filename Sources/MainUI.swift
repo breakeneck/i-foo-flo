@@ -565,6 +565,9 @@ extension AppDelegate {
         artView.translatesAutoresizingMaskIntoConstraints = false
         artView.widthAnchor.constraint(equalToConstant: 42).isActive = true
         artView.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        // the cover / artist photo opens the artist card, same as the artist link
+        artView.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(nowArtistClicked)))
+        artView.toolTip = "Інформація про виконавця"
 
         nowLabel = NSButton(title: "Нічого не грає", target: self, action: #selector(revealNowPlaying))
         nowLabel.isBordered = false

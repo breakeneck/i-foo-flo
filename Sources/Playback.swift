@@ -352,6 +352,11 @@ extension AppDelegate {
     func loadArtwork(for t: Track) {
         artView.image = UI.symbol("music.note", 18, .regular)
         let url = t.url
+        // no embedded cover (yet): the artist photo from the FM server stands in for the note
+        ArtworkCache.shared.artistPhoto(t.artist) { [weak self] img in
+            guard let self, let img, self.nowPlaying?.url == url, self.nowArtwork == nil else { return }
+            self.artView.image = img
+        }
         ArtworkCache.shared.image(for: url) { [weak self] img in
             guard let self, let img, self.nowPlaying?.url == url else { return }
             self.nowArtwork = img

@@ -88,7 +88,8 @@ final class FmServer {
         switch http.statusCode {
         case 200..<300: setStatus(.ok)
         case 401: setStatus(.authFailed)
-        case 500...: setStatus(.unreachable)
+        // 404 is never a real answer of our API: the domain is routed to something else
+        case 404, 500...: setStatus(.unreachable)
         default: onStatus?()
         }
         return (http.statusCode, data)
@@ -148,7 +149,7 @@ final class FmServer {
             guard let (code, _) = await request("POST", path, body: item.payload) else { return }
             if (200..<300).contains(code) {
                 FmCache.shared.removePending(id: item.id)
-            } else if code == 401 || code == 429 || code >= 500 {
+            } else if code == 401 || code == 404 || code == 429 || code >= 500 {
                 return   // retry later, keep order
             } else {
                 print("fm queue: \(item.kind) rejected with \(code), dropped")

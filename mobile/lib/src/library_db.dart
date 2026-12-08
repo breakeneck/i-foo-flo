@@ -1,111 +1,95 @@
-import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
 
-import 'api_client.dart';
+import 'scanner.dart';
 
-/// Local mirror of the server-side library, same role as apsw in the desktop
-/// client: tracks table + known-fingerprint map for incremental rescans.
+/// Local mirror of the server library (the desktop `library.json` snapshot
+/// role): it is shown immediately at start, a successful full scan replaces
+/// it in one transaction, an empty or failed scan leaves it untouched.
+/// Folders for the tree are derived from track paths, so only folders that
+/// contain tracks exist.
 class LibraryDb {
+  static const schemaVersion = 2;
   late final Database _db;
 
-  Future<void> open() async {
+  /// [path] overrides the database file (tests use [inMemoryDatabasePath]).
+  Future<void> open({String? path}) async {
     _db = await openDatabase(
-      join(await getDatabasesPath(), 'foofloo.db'),
-      version: 1,
-      onCreate: (db, v) async {
-        await db.execute('''
-          CREATE TABLE tracks(
-            path TEXT PRIMARY KEY,
-            artist TEXT, title TEXT, album TEXT,
-            dur REAL, mt REAL, sz INTEGER)''');
-        await db.execute('CREATE TABLE dirs(path TEXT PRIMARY KEY)');
+      path ?? join(await getDatabasesPath(), 'foofloo.db'),
+      version: schemaVersion,
+      onCreate: (db, v) => _create(db),
+      // v1 (HTTP agent: mt/sz fingerprints, dirs table) -> drop, full rescan
+      onUpgrade: (db, from, to) async {
+        await db.execute('DROP TABLE IF EXISTS tracks');
+        await db.execute('DROP TABLE IF EXISTS dirs');
+        await _create(db);
       },
     );
   }
 
-  Future<Map<String, List>> knownFingerprints() async {
-    final rows = await _db.query('tracks', columns: ['path', 'mt', 'sz']);
-    return {
-      for (final r in rows) r['path'] as String: [r['mt'], r['sz']]
-    };
-  }
+  static Future<void> _create(Database db) => db.execute('''
+        CREATE TABLE tracks(
+          path TEXT PRIMARY KEY,
+          title TEXT, artist TEXT, album TEXT, folder TEXT,
+          duration INTEGER, lyrics TEXT)''');
 
-  /// Ingest one /progress chunk; returns counts for UI feedback.
-  Future<void> ingest(List entries) async {
-    final batch = _db.batch();
-    for (final e in entries) {
-      if (e['t'] == 'd') {
-        batch.insert('dirs', {'path': e['p']},
+  Future<void> close() => _db.close();
+
+  /// Replaces the whole track set with [tracks] in one transaction. Returns
+  /// false (and changes nothing) when [tracks] is empty.
+  Future<bool> replaceAll(List<ScanTrack> tracks) async {
+    if (tracks.isEmpty) return false;
+    await _db.transaction((txn) async {
+      await txn.delete('tracks');
+      final batch = txn.batch();
+      for (final t in tracks) {
+        batch.insert(
+            'tracks',
+            {
+              'path': t.path,
+              'title': t.title,
+              'artist': t.artist,
+              'album': t.album,
+              'folder': t.folder,
+              'duration': t.duration,
+              'lyrics': t.lyrics,
+            },
             conflictAlgorithm: ConflictAlgorithm.replace);
-      } else if (e['u'] != 1) {
-        final t = Track.fromJson(e);
-        batch.insert('tracks', {
-          'path': t.path, 'artist': t.artist, 'title': t.title,
-          'album': t.album, 'dur': t.duration, 'mt': t.mtime, 'sz': t.size,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-      } else {
-        // unchanged: refresh fingerprint only if the server sent one
-        batch.update('tracks', {'mt': e['mt'], 'sz': e['sz']},
-            where: 'path = ?', whereArgs: [e['p']]);
       }
-    }
-    await batch.commit(noResult: true);
+      await batch.commit(noResult: true);
+    });
+    return true;
   }
 
-  /// Purge tracks under roots that were removed from the config, mirroring
-  /// the desktop client's "purge removed libraries" behaviour.
-  Future<void> purgeMissing(List<String> activeRoots) async {
-    final all = await _db.query('tracks', columns: ['path']);
-    final gone = (all.map((r) => r['path'] as String))
-        .where((p) => !activeRoots.any((root) => p.startsWith('$root/')))
-        .toList();
-    if (gone.isEmpty) return;
-    final batch = _db.batch();
-    for (final p in gone) {
-      batch.delete('tracks', where: 'path = ?', whereArgs: [p]);
-      batch.delete('dirs', where: 'path = ?', whereArgs: [p]);
-    }
-    await batch.commit(noResult: true);
-  }
+  Future<void> clear() => _db.delete('tracks');
 
-  Future<List<Map>> tracksIn(String dir) async {
-    final like = '${dir.replaceAll('%', r'\%')}%';
-    return _db.query('tracks',
-        where: 'path LIKE ? AND path NOT LIKE ?',
-        whereArgs: [like, '$like/%/%'],
-        orderBy: 'title COLLATE NOCASE');
-  }
+  static String _like(String dir) => '${dir
+          .replaceAll(r'\', r'\\')
+          .replaceAll('%', r'\%')
+          .replaceAll('_', r'\_')}/%';
 
   /// All tracks under dir recursively (desktop getAllByPath behaviour).
   Future<List<Map>> tracksUnder(String dir) async {
-    final like = '${dir.replaceAll('%', r'\%')}/%';
     return _db.query('tracks',
-        where: 'path LIKE ?', whereArgs: [like],
+        where: r"path LIKE ? ESCAPE '\'",
+        whereArgs: [_like(dir)],
         orderBy: 'path COLLATE NOCASE, title COLLATE NOCASE');
   }
 
-  /// Track count anywhere in dir's subtree — used to hide empty folders
-  /// from the tree, like the desktop client does with leaf_dirs.
-  Future<int> countUnder(String dir) async {
-    final like = '${dir.replaceAll('%', r'\%')}/%';
-    final r = await _db.rawQuery(
-        'SELECT COUNT(*) c FROM tracks WHERE path LIKE ?', [like]);
-    return r.first['c'] as int;
-  }
-
+  /// Immediate subfolders of [dir] that have at least one track below them.
   Future<List<String>> subDirs(String dir) async {
-    final rows = await _db.query('dirs', columns: ['path']);
+    final rows = await _db.query('tracks',
+        columns: ['path'],
+        where: r"path LIKE ? ESCAPE '\'",
+        whereArgs: [_like(dir)]);
     final prefix = dir == '/' ? '/' : '$dir/';
     final out = <String>{};
     for (final r in rows) {
-      final p = r['path'] as String;
-      if (!p.startsWith(prefix)) continue;
-      final rest = p.substring(prefix.length);
-      if (rest.isEmpty) continue;
-      out.add(prefix + rest.split('/').first);
+      final rest = (r['path'] as String).substring(prefix.length);
+      final i = rest.indexOf('/');
+      if (i > 0) out.add(prefix + rest.substring(0, i)); // files in dir itself have no '/'
     }
-    final l = out.toList()..sort();
-    return l;
+    return out.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
   }
 
   Future<int> trackCount() async {

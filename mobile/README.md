@@ -1,47 +1,49 @@
 # FooFlo
 
-Android client for the fooqt remote music setup: the music library lives on
-a server, `server/remote_agent.py` scans it locally and streams audio over
-HTTP; FooFlo is a thin client — pairing, library mirror (sqflite), drill-down
-browser, playback via `just_audio` (Range requests handled by the agent).
+Android client for the foobar-swift music setup: the music library lives on
+a server; FooFlo talks to it over SSH only (no agent, no pairing code).
+Library scanning runs `shared/scan.py` on the server through an exec channel,
+audio is read over SFTP, the library mirror is kept in sqflite, playback is
+`just_audio` (+ `just_audio_background`).
 
 ## Architecture
 
 ```
-Android (Flutter)                    music server (ha)
-┌────────────────┐   HTTP token   ┌──────────────────────┐
-│ pairing screen │ ─────────────► │ remote_agent.py      │
-│ sqflite mirror │ ◄─ /scan       │  readdir + tag parse │
-│ just_audio     │ ◄─ /progress   │  /file (Range)       │
-└────────────────┘ ◄─ /file        └──────────────────────┘
-        ▲ probe/register
-        │
-   desktop FooQt (master token, /pair button)
+Android (Flutter)                       music server
+┌─────────────────────┐   one SSH     ┌─────────────────────┐
+│ setup screen (QR)   │  connection   │ sshd + python3      │
+│ SshSession          │ ────────────► │ exec: scan.py       │
+│ scanner.dart        │ ◄─ JSON lines │ sftp: audio files   │
+│ sqflite mirror      │ ◄─ SFTP reads └─────────────────────┘
+│ SftpAudioSource     │
+└─────────────────────┘
 ```
 
-- `server/remote_agent.py` — fork of foobar-qt's agent, v1.4.0. Adds pairing:
-  `POST /pair` (master token) → one-time 6-digit code (60 s, 5 attempts);
-  `POST /register` (no token) → per-device client token stored in
-  `devices.json` (0600). `--pair` CLI flag mints a code via `.pair` state
-  file for the running agent. Refuses to start without a master token.
-- `lib/src/api_client.dart` — protocol client
-- `lib/src/library_db.dart` — local mirror: tracks/dirs + known-fingerprint
-  map for incremental rescans, purge of removed roots
-- `lib/src/pairing_screen.dart` / `library_screen.dart` — UI
+- `lib/src/transport/` - `SshSession` (connect, keepalive, reconnect, exec,
+  SFTP), `SftpAudioSource` (just_audio `StreamAudioSource`, range = offset
+  read), setup QR parsing, key helpers
+- `lib/src/scanner.dart` - runs `assets/scan.py` (a copy of `shared/scan.py`,
+  checked by a test) and parses its JSON lines
+- `lib/src/library_db.dart` - local mirror `tracks(path, title, artist,
+  album, folder, duration, lyrics)`; a full successful scan replaces it in
+  one transaction, an empty or failed scan changes nothing; tree folders are
+  derived from track paths
+- `lib/src/setup_screen.dart` / `setup_flow.dart` / `connection_screen.dart` -
+  first-run QR screen, QR camera page, manual SSH setup
+- `lib/src/library_screen.dart` - UI
 
-## Pairing flow
+When `shared/scan.py` changes, copy it: `cp shared/scan.py mobile/assets/scan.py`.
 
-1. Desktop FooQt menu → "Pair device" (or on the server:
-   `python3 ~/.local/lib/fooqt/remote_agent.py --pair`) → 6-digit code.
-2. FooFlo: enter agent URL + code → client token saved in Keystore.
-3. Revoke: `GET /devices` + `POST /revoke {"token": ...}` with master token,
-   or edit `devices.json`.
+## Setup flow
 
-## Access paths
+1. Mac: foobar -> Settings -> Library -> "Підключити телефон" shows a QR
+   (host, port, user, library root, a fresh restricted SSH key, FM server).
+2. FooFlo, first start: "Сканувати QR-код", point the camera at it. The
+   config is saved, the app opens the library and scans it.
+3. Settings has "Сканувати QR знову" and "Від'єднати" (back to the first-run
+   screen). "Ввести вручну" on the first screen opens the manual SSH form.
 
-- LAN: run the agent with `--bind 0.0.0.0` inside the 192.168.88.x subnet.
-- Remote: WireGuard to the LAN, or SSH tunnel (`ssh -L 45601:127.0.0.1:45601 ha`).
-- Never expose the port to WAN.
+Access is the server's SSH port, at home or away; no VPN, no extra service.
 
 ## Build and publish
 
@@ -69,7 +71,4 @@ to allow installs from FooFlo.
 
 ## Roadmap
 
-- playlist queue + "stop after current"
-- lyrics / lastfm scrobbling (via the thin bridge or direct APIs)
-- hotkeys for tablets with keyboards (RawKeyboard)
-- desktop FooQt: "Pair device" dialog calling POST /pair
+See `docs/ANDROID_PLAN.md` (audio_service handler, FM statistics, lyrics, ...).

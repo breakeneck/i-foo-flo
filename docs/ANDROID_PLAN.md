@@ -45,7 +45,17 @@
   механізм перенесено з TrueJyotish.
 - Десктоп: Налаштування → Бібліотека → «Підключити телефон…» створює QR.
 
+**Мобільний застосунок тепер лише SSH (2026-12-08, написано, не збирано й не перевірено на телефоні)**
+- Старт: якщо SSH не налаштовано, екран «Сканувати QR-код» (`setup_screen.dart`), інакше одразу
+  бібліотека. HTTP-агент, pairing-код і `api_client.dart` видалено.
+- Бібліотека: `scanner.dart` запускає `assets/scan.py` (копія `shared/scan.py`, тест порівнює),
+  sqflite v2, снапшот при старті, повний скан замінює набір однією транзакцією.
+- Відтворення: `SftpAudioSource` (SFTP, `just_audio_background` лишився; `audio_service` ще ні).
+- `flutter analyze` чистий, `flutter test` проходить (на .29, у тимчасовій папці).
+
 **Не перевірено на телефоні (перше, що треба зробити)**
+- QR на першому екрані, скан по SSH (`python3 -` з heredoc), відтворення через SFTP (mp3, flac, m4a),
+  перемотування, обрив Wi-Fi під час відтворення.
 - Встановлення APK поверх старого FooFlo і сам цикл автооновлення.
 - Фонове відтворення з новою `MainActivity` (тепер вона, а не `AudioServiceActivity`, вказана в маніфесті).
 - Сканування QR, підключення по SSH, `exec("true")`, перемикання Wi-Fi ↔ LTE.
@@ -329,11 +339,11 @@ APK викладається за шляхом із `mobile/README.md` (`/dl/foo
   живому з'єднанні, і тримати `keepAliveInBackground` під час відтворення.
 
 ### Фаза 2. Бібліотека з паритетом
-- [ ] `scanner.dart`: `scan.py` (asset) через `exec`, потоковий розбір JSON-рядків, прогрес.
+- [x] `scanner.dart`: `scan.py` (asset) через `exec`, потоковий розбір JSON-рядків, прогрес.
 - [ ] `naming.dart`: лише `cleanQueryTitle`, `flutter test` на `shared/query_title_vectors.json`.
-- [ ] Міграція sqflite до v2: `tracks(path PK, title, artist, album, folder, dir, duration,
-      lyrics, playcount, loved)`. Поля агента `mt` і `sz` прибрати. v1 → drop + повний рескан.
-- [ ] Поведінка як у десктопного снапшота: на старті показувати те, що є в БД; порожній або
+- [x] Міграція sqflite до v2 (зроблено без `dir`, `playcount`, `loved`: папки з шляхів, статистика у фазі 4):
+      `tracks(path PK, title, artist, album, folder, duration, lyrics)`. `mt` і `sz` прибрано. v1 → drop + повний рескан.
+- [x] Поведінка як у десктопного снапшота: на старті показувати те, що є в БД; порожній або
       невдалий скан нічого не стирає; якщо змін немає, не перемальовувати.
 - [ ] Рескан однієї папки (довгий тап на вузлі дерева → «Пересканувати») з мерджем.
 - [ ] UI: заголовки груп із повним шляхом (§4.2 п.11); сортування як у §4.2 п.10.
@@ -341,7 +351,7 @@ APK викладається за шляхом із `mobile/README.md` (`/dl/foo
   по всіх треках (той самий `compare_snapshot.py`). Повторний скан з теплим кешем триває секунди.
 
 ### Фаза 3. Відтворення через SFTP
-- [ ] `SftpAudioSource extends StreamAudioSource`: stat → length; `request(start, end)` →
+- [x] (код написаний, на пристрої не перевірено) `SftpAudioSource extends StreamAudioSource`: stat → length; `request(start, end)` →
       SFTP read з потрібного зсуву; коректний contentType.
 - [ ] Замінити `just_audio_background` на `audio_service` з власним `AudioHandler`
       (MediaItem: title, artist, album, duration; play / pause / seek / skipToNext /

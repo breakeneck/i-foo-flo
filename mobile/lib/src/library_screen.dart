@@ -5,7 +5,9 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'api_client.dart';
+import 'scanner.dart';
+import 'transport/sftp_audio_source.dart';
+
 import 'connection_screen.dart' show sshStateColor;
 import 'diagnostics.dart';
 import 'library_db.dart';
@@ -17,15 +19,11 @@ import 'transport/ssh_session.dart';
 /// tracks under the selected dir recursively, grouped by folder (like FooQt's
 /// dir header rows). Header shows the selected folder.
 class LibraryScreen extends StatefulWidget {
-  final FooFloApiClient client;
-  final VoidCallback onLogout;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeChanged;
   final bool compact;
   const LibraryScreen(
       {super.key,
-      required this.client,
-      required this.onLogout,
       required this.themeMode,
       required this.onThemeChanged,
       this.compact = false});
@@ -38,8 +36,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
   final _db = LibraryDb();
   final _player = AudioPlayer();
   final _scaffoldKey = GlobalKey<ScaffoldState>();
-  String _root = '/home/server/hdd/media/Music';
-  String _dir = '/home/server/hdd/media/Music';
+  String _root = SshSession.instance.config.root;
+  String _dir = SshSession.instance.config.root;
   List<Map> _tracks = [];
   String _scanState = 'idle';
   bool _scanning = false;
@@ -48,11 +46,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String _query = '';
   final _searchCtrl = TextEditingController();
   int _treeRev = 0; // bump to refresh the drawer tree after a rescan
+  StreamSubscription<bool>? _playingSub;
+  Timer? _keepAliveOff;
 
   @override
   void initState() {
     super.initState();
     _boot();
+    _watchPlayback();
     // silent update check at app start; never blocks, errors are ignored
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(checkForUpdate(context));
@@ -61,55 +62,79 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   @override
   void dispose() {
+    _playingSub?.cancel();
+    _keepAliveOff?.cancel();
+    SshSession.instance.keepAliveInBackground = false;
     _player.dispose();
     _searchCtrl.dispose();
-    widget.client.dispose();
     super.dispose();
+  }
+
+  /// Keeps the SSH monitor alive in the background while audio plays; lets
+  /// it go when stopped, or paused for a long time.
+  void _watchPlayback() {
+    _playingSub = _player.playingStream.listen((playing) {
+      _keepAliveOff?.cancel();
+      if (playing) {
+        SshSession.instance.keepAliveInBackground = true;
+      } else {
+        _keepAliveOff = Timer(const Duration(minutes: 5), () {
+          SshSession.instance.keepAliveInBackground = false;
+        });
+      }
+    });
+    _player.processingStateStream.listen((s) {
+      if (s == ProcessingState.idle) {
+        SshSession.instance.keepAliveInBackground = false;
+      }
+    });
   }
 
   Future<void> _boot() async {
     Diag.instance.log('library boot: opening db');
     await _db.open();
     final prefs = await SharedPreferences.getInstance();
-    final savedRoot = prefs.getString('root');
-    if (savedRoot != null && savedRoot.isNotEmpty) _root = savedRoot;
     _compact = prefs.getBool('compact') ?? false;
+    _root = SshSession.instance.config.root;
     _dir = _root;
-    Diag.instance.log('db opened, rescanning');
-    await _rescan();
+    // snapshot first: show what the DB has, scan in the background
+    Diag.instance.log('db opened (${await _db.trackCount()} tracks), rescanning');
     await _navigate(_dir);
+    if (mounted) setState(() => _treeRev++);
+    await _rescan();
   }
 
   Future<void> _rescan() async {
     if (_scanning) return;
+    final root = SshSession.instance.config.root;
+    if (root != _root) {
+      _root = root;
+      _dir = root;
+    }
     setState(() {
       _scanning = true;
-      _scanState = 'scanning…';
+      _scanState = 'сканування…';
     });
-    final id = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
     try {
-      final known = await _db.knownFingerprints();
-      Diag.instance.log('scan $id root=$_root known=${known.length}');
-      await widget.client.scan(id, _root, known);
-      int cursor = 0;
-      while (mounted) {
-        final p = await widget.client.progress(id, cursor);
-        final entries = (p['entries'] as List?) ?? [];
-        if (entries.isNotEmpty) await _db.ingest(entries);
-        cursor = p['cursor'] as int;
-        final state = p['state'] as String? ?? 'running';
-        final counts = p['counts'] ?? {};
-        setState(() => _scanState =
-            '$state · ${counts['dirs'] ?? 0} dirs · ${counts['tracks'] ?? 0} tracks');
-        if (state == 'done' || state == 'error') break;
-        await Future.delayed(const Duration(milliseconds: 700));
+      Diag.instance.log('scan root=$_root');
+      final tracks = await scanLibrary(
+        root: _root,
+        onProgress: (n) {
+          if (mounted) setState(() => _scanState = 'сканування… $n треків');
+        },
+      );
+      if (await _db.replaceAll(tracks)) {
+        if (mounted) setState(() => _scanState = '${tracks.length} треків');
+      } else {
+        Diag.instance.log('scan empty, keeping snapshot');
+        if (mounted) {
+          setState(() => _scanState = 'скан нічого не знайшов, бібліотеку не змінено');
+        }
       }
-      await widget.client.forget(id);
-      await _db.purgeMissing([_root]);
       await _navigate(_dir);
     } catch (e) {
       Diag.instance.log('scan failed: $e');
-      if (mounted) setState(() => _scanState = 'scan failed: $e');
+      if (mounted) setState(() => _scanState = 'скан не вдався: $e');
       Diag.instance.flush(reason: 'scan error');
     } finally {
       if (mounted) {
@@ -142,18 +167,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _play(Map track) async {
-    final uri = widget.client.fileUri(track['path'] as String);
-    final title = track['title'] ?? track['path'].toString().split('/').last;
-    Diag.instance.log('play: ${track['path']}');
+    final path = track['path'] as String;
+    final title = track['title'] ?? path.split('/').last;
+    final dur = (track['duration'] as num?)?.toInt() ?? 0;
+    Diag.instance.log('play: $path');
     try {
-      await _player.setAudioSource(AudioSource.uri(
-        uri,
-        headers: widget.client.audioHeaders,
+      await _player.setAudioSource(SftpAudioSource(
+        path,
         tag: MediaItem(
-          id: track['path'] as String,
+          id: path,
           title: title.toString(),
           artist: (track['artist'] ?? '').toString(),
           album: (track['album'] ?? '').toString(),
+          duration: dur > 0 ? Duration(seconds: dur) : null,
         ),
       ));
       await _player.play();
@@ -178,7 +204,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
       context,
       MaterialPageRoute(
         builder: (ctx) => SettingsScreen(
-          client: widget.client,
           root: _root,
           scanState: _scanState,
           themeMode: widget.themeMode,
@@ -193,16 +218,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
             Navigator.pop(context);
             _rescan();
           },
-          onRootChanged: (r) {
+          onRootChanged: (r) async {
             Navigator.pop(context);
-            _root = r;
-            _dir = r;
+            final ssh = SshSession.instance;
+            await ssh.configure(ssh.config.copyWith(root: r));
             _rescan();
           },
-          onLogout: widget.onLogout,
+          onLogout: _disconnect,
         ),
       ),
     );
+  }
+
+  /// "Від'єднати": forget the SSH config and the cached library; the app gate
+  /// in main.dart then shows the first-run screen.
+  Future<void> _disconnect() async {
+    Diag.instance.log('disconnect');
+    await _player.stop();
+    await _db.clear();
+    await SshSession.instance.configure(const SshConfig());
   }
 
   void _toggleSearch() {
@@ -229,7 +263,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
         title: Text(_dir == _root ? _root.split('/').last : _shortDir('$_dir/x'),
             overflow: TextOverflow.ellipsis),
         actions: [
-          // only when SSH is configured; users on the old agent see nothing
           ValueListenableBuilder<bool>(
             valueListenable: SshSession.instance.configured,
             builder: (context, on, _) => !on
@@ -321,7 +354,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           .join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis),
-                  trailing: Text(_fmtDur(track['dur']),
+                  trailing: Text(_fmtDur(track['duration']),
                       style: TextStyle(
                           fontSize: _compact ? 12 : null)),
                   onTap: () => _play(track),
@@ -400,12 +433,8 @@ class _FolderTreeState extends State<_FolderTree> {
   }
 
   Future<List<String>> _loadVisible(String dir) async {
-    final subs = await widget.db.subDirs(dir);
-    final vis = <String>[];
-    for (final d in subs) {
-      if (await widget.db.countUnder(d) > 0) vis.add(d);
-    }
-    return vis;
+    // dirs come from track paths, so every one has tracks below it
+    return widget.db.subDirs(dir);
   }
 
   Widget _node(String path) => _TreeNode(

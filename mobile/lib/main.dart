@@ -1,14 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'src/api_client.dart';
 import 'src/diagnostics.dart';
 import 'src/library_screen.dart';
-import 'src/pairing_screen.dart';
+import 'src/setup_screen.dart';
 import 'src/transport/ssh_session.dart';
 
 Future<void> main() async {
@@ -23,9 +21,6 @@ Future<void> main() async {
     // background init must never block startup
     debugPrint('JustAudioBackground init failed: $e');
   }
-  // SSH monitor (idle unless SSH is configured)
-  unawaited(SshSession.instance.start().catchError(
-      (Object e) => debugPrint('SSH start failed: $e')));
   Diag.runGuarded(() {
     Diag.instance.log('main() started');
     runApp(const FooFloApp());
@@ -40,8 +35,7 @@ class FooFloApp extends StatefulWidget {
 }
 
 class _FooFloAppState extends State<FooFloApp> {
-  static const _store = FlutterSecureStorage();
-  Future<FooFloApiClient?> _session = Future.value(null);
+  late final Future<void> _init;
   bool _ready = false;
   Timer? _watchdog;
   ThemeMode _themeMode = ThemeMode.dark;
@@ -51,7 +45,13 @@ class _FooFloAppState extends State<FooFloApp> {
     super.initState();
     Diag.instance.log('app init');
     Diag.instance.deviceNameFuture();
-    _session = _restore();
+    // loads the saved SSH config (secure storage can stall: never wait long)
+    _init = SshSession.instance
+        .start()
+        .timeout(const Duration(seconds: 8))
+        .catchError((Object e) {
+      Diag.instance.log('SSH start failed: $e');
+    });
     SharedPreferences.getInstance().then((p) {
       final t = p.getString('theme');
       final mode = ThemeMode.values.firstWhere(
@@ -70,50 +70,6 @@ class _FooFloAppState extends State<FooFloApp> {
     super.dispose();
   }
 
-  Future<FooFloApiClient?> _restore() async {
-    Diag.instance.log('secure storage: reading host');
-    String? host, token;
-    try {
-      host = await _store.read(key: 'host').timeout(const Duration(seconds: 5));
-      Diag.instance.log('host=${host ?? 'null'}');
-      token =
-          await _store.read(key: 'client_token').timeout(const Duration(seconds: 5));
-      Diag.instance.log('token=${token != null ? 'present' : 'null'}');
-    } catch (e) {
-      Diag.instance.log('secure storage FAILED: $e');
-      host = null;
-      token = null;
-    }
-    if (host == null || token == null) return null;
-    return FooFloApiClient(Uri.parse(host), token);
-  }
-
-  Future<void> _save(FooFloApiClient c) async {
-    Diag.instance.log('paired with ${c.base}');
-    try {
-      await _store.write(key: 'host', value: c.base.toString());
-      await _store.write(key: 'client_token', value: c.clientToken);
-    } catch (e) {
-      Diag.instance.log('storage write failed: $e');
-    }
-    setState(() {
-      _ready = true;
-      _session = Future.value(c);
-    });
-    Diag.instance.flush(reason: 'paired');
-  }
-
-  Future<void> _logout() async {
-    Diag.instance.log('logout');
-    try {
-      await _store.delete(key: 'client_token');
-    } catch (_) {}
-    setState(() {
-      _ready = true;
-      _session = Future.value(null);
-    });
-  }
-
   ThemeData _theme(Brightness b) => ThemeData(
         brightness: b,
         colorSchemeSeed: const Color(0xFF7C4DFF),
@@ -128,29 +84,30 @@ class _FooFloAppState extends State<FooFloApp> {
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),
       themeMode: _themeMode,
-      home: FutureBuilder<FooFloApiClient?>(
-        future: _session,
+      home: FutureBuilder<void>(
+        future: _init,
         builder: (context, snap) {
           if (snap.connectionState != ConnectionState.done) {
             Diag.instance.log('builder: waiting (${snap.connectionState})');
             return const Scaffold(
                 body: Center(child: CircularProgressIndicator()));
           }
-          // snap.data == null means "no saved session" — hasData is false
-          // for null, so never gate on hasData here.
           _ready = true;
-          final client = snap.data;
-          if (client == null) {
-            Diag.instance.log('builder: pairing screen');
-            return PairingScreen(onPaired: _save);
-          }
-          Diag.instance.log('builder: library screen');
-          Diag.instance.flush(reason: 'library reached');
-          return LibraryScreen(
-            client: client,
-            onLogout: _logout,
-            themeMode: _themeMode,
-            onThemeChanged: (m) => setState(() => _themeMode = m),
+          // SSH not configured -> first-run QR screen; configured -> library
+          return ValueListenableBuilder<bool>(
+            valueListenable: SshSession.instance.configured,
+            builder: (context, configured, _) {
+              if (!configured) {
+                Diag.instance.log('builder: setup screen');
+                return const SetupScreen();
+              }
+              Diag.instance.log('builder: library screen');
+              Diag.instance.flush(reason: 'library reached');
+              return LibraryScreen(
+                themeMode: _themeMode,
+                onThemeChanged: (m) => setState(() => _themeMode = m),
+              );
+            },
           );
         },
       ),

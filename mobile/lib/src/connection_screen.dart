@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'diagnostics.dart';
+import 'setup_flow.dart';
 import 'transport/setup_qr.dart';
 import 'transport/ssh_keys.dart';
 import 'transport/ssh_session.dart';
@@ -62,7 +62,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
   Future<void> _scan() async {
     final cfg = await Navigator.push<SetupConfig>(
-        context, MaterialPageRoute(builder: (_) => const _QrScanPage()));
+        context, MaterialPageRoute(builder: (_) => const QrScanPage()));
     if (cfg == null || !mounted) return;
     setState(() {
       _host.text = cfg.host;
@@ -321,69 +321,5 @@ Color sshStateColor(SshState s) {
       return Colors.amber;
     case SshPhase.reconnecting:
       return Colors.redAccent;
-  }
-}
-
-class _QrScanPage extends StatefulWidget {
-  const _QrScanPage();
-
-  @override
-  State<_QrScanPage> createState() => _QrScanPageState();
-}
-
-class _QrScanPageState extends State<_QrScanPage> {
-  final _controller = MobileScannerController(formats: [BarcodeFormat.qrCode]);
-  bool _done = false;
-  String? _hint;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _onDetect(BarcodeCapture capture) {
-    if (_done) return;
-    for (final b in capture.barcodes) {
-      final raw = b.rawValue;
-      if (raw == null) continue;
-      final cfg = parseSetupQr(raw);
-      if (cfg != null) {
-        _done = true;
-        Navigator.pop(context, cfg);
-        return;
-      }
-      if (_hint == null) {
-        setState(() => _hint = 'Це не QR налаштувань FooFlo');
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Сканувати QR')),
-      body: Stack(children: [
-        MobileScanner(
-          controller: _controller,
-          onDetect: _onDetect,
-          errorBuilder: (context, error) => Center(
-              child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text('Камера недоступна: ${error.errorCode.name}. '
-                'Дозвольте доступ до камери в налаштуваннях Android.'),
-          )),
-        ),
-        if (_hint != null)
-          Positioned(
-              left: 16,
-              right: 16,
-              bottom: 24,
-              child: Text(_hint!,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      color: Colors.white, backgroundColor: Colors.black54))),
-      ]),
-    );
   }
 }

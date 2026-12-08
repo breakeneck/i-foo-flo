@@ -1,14 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'api_client.dart';
+import 'setup_flow.dart';
 import 'connection_screen.dart';
 import 'update/update_prompt.dart';
 import 'update/updater.dart';
 
-/// Settings screen: rescan, music root, theme, connection/unpair.
+/// Settings screen: rescan, music root, theme, SSH connection/disconnect.
 class SettingsScreen extends StatelessWidget {
-  final FooFloApiClient client;
   final String root;
   final String scanState;
   final ThemeMode themeMode;
@@ -20,7 +19,6 @@ class SettingsScreen extends StatelessWidget {
   final VoidCallback onLogout;
   const SettingsScreen(
       {super.key,
-      required this.client,
       required this.root,
       required this.scanState,
       required this.themeMode,
@@ -69,9 +67,6 @@ class SettingsScreen extends StatelessWidget {
                         final r = ctrl.text.trim();
                         Navigator.pop(ctx); // dialog
                         if (r.isNotEmpty) {
-                          final prefs =
-                              await SharedPreferences.getInstance();
-                          await prefs.setString('root', r);
                           onRootChanged(r);
                         }
                       },
@@ -119,18 +114,24 @@ class SettingsScreen extends StatelessWidget {
             onChanged: onCompactChanged,
           ),
           ListTile(
-            leading: const Icon(Icons.link),
-            title: const Text('Підключення'),
-            subtitle: Text(client.base.toString()),
-          ),
-          ListTile(
             leading: const Icon(Icons.vpn_key_outlined),
             title: const Text('SSH-підключення'),
-            subtitle: const Text('QR, ключ, перевірка, ключ сервера'),
+            subtitle: const Text('ключ, перевірка, ключ сервера'),
             onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(
                     builder: (_) => const ConnectionScreen())),
+          ),
+          ListTile(
+            leading: const Icon(Icons.qr_code_scanner),
+            title: const Text('Сканувати QR знову'),
+            subtitle: const Text('нові налаштування з Мака'),
+            onTap: () async {
+              final ok = await scanAndApplySetupQr(context);
+              if (ok && context.mounted) {
+                onRescan(); // closes settings, rescans with the new config
+              }
+            },
           ),
           if (Updater.supported)
             ListTile(
@@ -145,15 +146,15 @@ class SettingsScreen extends StatelessWidget {
           ListTile(
             leading: const Icon(Icons.link_off),
             title: const Text('Від\'єднати пристрій'),
-            subtitle: const Text('Знадобиться новий pairing-код'),
+            subtitle: const Text('Знадобиться новий QR-код'),
             onTap: () async {
               final ok = await showDialog<bool>(
                 context: context,
                 builder: (ctx) => AlertDialog(
                   title: const Text('Від\'єднати пристрій?'),
                   content: const Text(
-                      'Токен буде видалено з Keystore.\n'
-                      'Щоб знову слухати, знадобиться новий pairing-код.'),
+                      'SSH-ключ і бібліотеку буде видалено з телефона.\n'
+                      'Щоб знову слухати, відскануйте QR-код з Мака.'),
                   actions: [
                     TextButton(
                         onPressed: () => Navigator.pop(ctx, false),

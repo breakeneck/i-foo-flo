@@ -484,6 +484,13 @@ class SshSession with WidgetsBindingObserver {
     return _sftp!;
   }
 
+  /// Forgets the cached SFTP channel (it died while the connection is
+  /// alive); the next [sftp] call opens a fresh one.
+  void resetSftp() {
+    _sftp = null;
+    _sftpFor = null;
+  }
+
   static String _short(String cmd) =>
       cmd.length > 80 ? '${cmd.substring(0, 80)}…' : cmd;
 

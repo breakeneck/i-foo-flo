@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'scanner.dart';
@@ -45,6 +46,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
   bool _compact = false;
   String _query = '';
   final _searchCtrl = TextEditingController();
+  final _listCtrl = ItemScrollController();
+  String? _playingPath; // track that is playing: highlighted, the list returns to it
   int _treeRev = 0; // bump to refresh the drawer tree after a rescan
   StreamSubscription<bool>? _playingSub;
   Timer? _keepAliveOff;
@@ -82,6 +85,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
           SshSession.instance.keepAliveInBackground = false;
         });
       }
+    });
+    // errors after start (stream died, decoder refused the file) arrive here
+    _player.playbackEventStream.listen((_) {}, onError: (Object e) {
+      Diag.instance.log('playback error: $e');
+      Diag.instance.flush(reason: 'playback error');
+      _showPlayError(e);
     });
     _player.processingStateStream.listen((s) {
       if (s == ProcessingState.idle) {
@@ -146,7 +155,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  Future<void> _navigate(String dir) async {
+  /// [reveal] scrolls the list to the playing track afterwards (used when
+  /// the search filter is cleared, so the list does not land somewhere random).
+  Future<void> _navigate(String dir, {bool reveal = false}) async {
     var tracks = await _db.tracksUnder(dir);
     if (_query.isNotEmpty) {
       final q = _query.toLowerCase();
@@ -161,13 +172,60 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _dir = dir;
       _tracks = tracks;
     });
+    if (reveal) _revealPlaying();
     if (_scaffoldKey.currentState?.isDrawerOpen == true) {
       Navigator.pop(context);
     }
   }
 
+  /// List row (headers included) of the playing track, or null if it is not
+  /// in the current list.
+  int? _playingRow() {
+    final p = _playingPath;
+    if (p == null) return null;
+    final t = _tracks.indexWhere((x) => x['path'] == p);
+    if (t < 0) return null;
+    var headers = 0;
+    String cur = '';
+    for (var i = 0; i <= t; i++) {
+      final d = _shortDir(_tracks[i]['path'] as String);
+      if (d != cur) {
+        cur = d;
+        headers++;
+      }
+    }
+    return t + headers;
+  }
+
+  void _revealPlaying() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_listCtrl.isAttached) return;
+      final row = _playingRow();
+      if (row == null) return;
+      // a third of the way down, so some context above stays visible
+      _listCtrl.jumpTo(index: row, alignment: 0.3);
+    });
+  }
+
+  void _setQuery(String v) {
+    final had = _query.isNotEmpty;
+    _query = v.trim();
+    _navigate(_dir, reveal: had && _query.isEmpty);
+    setState(() {}); // clear button visibility
+  }
+
+  void _showPlayError(Object e) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+          duration: const Duration(seconds: 12),
+          content: Text('Не вдалося відтворити: $e')));
+  }
+
   Future<void> _play(Map track) async {
     final path = track['path'] as String;
+    setState(() => _playingPath = path);
     final title = track['title'] ?? path.split('/').last;
     final dur = (track['duration'] as num?)?.toInt() ?? 0;
     Diag.instance.log('play: $path');
@@ -182,11 +240,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
           duration: dur > 0 ? Duration(seconds: dur) : null,
         ),
       ));
-      await _player.play();
+      // play() completes only when playback ends: do not wait for it
+      unawaited(_player.play());
       Diag.instance.log('play: started ok');
+      // if nothing is audible after a while, ship the log for diagnosis
+      Timer(const Duration(seconds: 12), () {
+        if (_playingPath == path &&
+            _player.processingState != ProcessingState.ready &&
+            _player.processingState != ProcessingState.completed) {
+          Diag.instance.flush(
+              reason: 'play stalled (${_player.processingState.name})');
+        }
+      });
     } catch (e) {
       Diag.instance.log('play FAILED: $e');
       Diag.instance.flush(reason: 'play error');
+      _showPlayError(e);
     }
   }
 
@@ -243,8 +312,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     setState(() => _searchVisible = !_searchVisible);
     if (!_searchVisible) {
       _searchCtrl.clear();
-      _query = '';
-      _navigate(_dir);
+      _setQuery('');
     }
   }
 
@@ -293,12 +361,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
               child: TextField(
                 controller: _searchCtrl,
                 autofocus: true,
-                onChanged: (v) {
-                  _query = v.trim();
-                  _navigate(_dir);
-                },
-                decoration: const InputDecoration(
-                    hintText: 'Пошук у папці…', isDense: true),
+                onChanged: _setQuery,
+                decoration: InputDecoration(
+                    hintText: 'Пошук у папці…',
+                    isDense: true,
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.close),
+                            tooltip: 'Очистити',
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              _setQuery('');
+                            },
+                          )),
               ),
             ),
           Padding(
@@ -310,7 +386,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
           Expanded(
-            child: ListView.builder(
+            child: ScrollablePositionedList.builder(
+              itemScrollController: _listCtrl,
               itemCount: _tracks.length + _headerCount(),
               itemBuilder: (context, i) {
                 final headers = _headerIndices();
@@ -329,6 +406,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 final album = (track['album'] ?? '').toString();
                 return ListTile(
                   dense: true,
+                  selected: track['path'] == _playingPath,
                   visualDensity: _compact
                       ? VisualDensity.compact
                       : null,

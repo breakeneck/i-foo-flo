@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import 'transport/ssh_session.dart';
+
 /// Debug diagnostics: buffers events, catches uncaught errors, and uploads
 /// the report to the LAN collector (server/report_collector.py).
 class Diag {
@@ -25,6 +27,23 @@ class Diag {
   Future<void> flush({String? reason}) async {
     final url = collector ?? Uri.parse('http://192.168.88.29:45699/report');
     if (reason != null) log('flush: $reason');
+    // primary channel: append to a log on the music server over SSH
+    try {
+      if (SshSession.instance.configured.value) {
+        final text = '=== ${DateTime.now().toIso8601String()} $device\n'
+            '${lines.join('\n')}\n';
+        await SshSession.instance
+            .execLines(
+                'mkdir -p ~/.cache && cat >> ~/.cache/foofloo-diag.log',
+                stdin: text)
+            .drain<void>()
+            .timeout(const Duration(seconds: 8));
+        lines.clear();
+        return;
+      }
+    } catch (e) {
+      log('ssh report failed: $e');
+    }
     try {
       final res = await http
           .post(url,

@@ -44,7 +44,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 Text('FooFlo', style: theme.textTheme.headlineMedium),
                 const SizedBox(height: 16),
                 Text(
-                  'На Маку: foobar → Налаштування → Бібліотека → '
+                  'На Маку: FooFlo Desktop → меню FooFlo Desktop → '
                   '«Підключити телефон», і наведи камеру на код',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyLarge,

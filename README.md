@@ -1,4 +1,4 @@
-# FooBar Swift (i-foo-flo)
+# FooFlo Desktop (i-foo-flo)
 
 Нативний macOS-плеєр на Swift + AppKit + AVPlayer — заміна PyQt+VLC версії
 (`~/dev/foobar-qt`). ~40 MB RAM замість ~220 MB.
@@ -6,8 +6,8 @@
 ## Збірка
 
 ```bash
-./build.sh        # → FooBarSwift.app (підписаний "FooBar Dev Code Signing")
-open FooBarSwift.app
+./build.sh        # → "FooFlo Desktop.app" (підписаний "FooBar Dev Code Signing")
+open "FooFlo Desktop.app"
 ```
 
 Вимоги: macOS 14+, Swift toolchain (Xcode CLI). Жодних зовнішніх залежностей.

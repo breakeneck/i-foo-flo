@@ -324,7 +324,7 @@ extension AppDelegate {
             nowSub.stringValue = tail
             nowSub.textColor = .secondaryLabelColor
         }
-        window.title = t.title.isEmpty ? "FooBar Swift" : t.title
+        window.title = t.title.isEmpty ? "FooFlo Desktop" : t.title
         window.subtitle = t.artist
         updateLoveButton(t.loved == true)
         var info: [String: Any] = [MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0]

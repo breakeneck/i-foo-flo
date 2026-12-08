@@ -1,9 +1,10 @@
 #!/bin/bash
-# Build FooBarSwift.app from Sources/*.swift
+# Build "FooFlo Desktop.app" from Sources/*.swift
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP=FooBarSwift.app
+APP="FooFlo Desktop.app"
+OLD_APP=FooBarSwift.app   # name before the rename; removed so only one tile exists
 BIN=$APP/Contents/MacOS/FooBarSwift
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
@@ -27,8 +28,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>FooBar Swift</string>
-    <key>CFBundleDisplayName</key><string>FooBar Swift</string>
+    <key>CFBundleName</key><string>FooFlo Desktop</string>
+    <key>CFBundleDisplayName</key><string>FooFlo Desktop</string>
     <key>CFBundleIdentifier</key><string>com.breakeneck.foobar-swift</string>
     <key>CFBundleExecutable</key><string>FooBarSwift</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -37,8 +38,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSAppleMusicUsageDescription</key><string>FooBar Swift сканує вашу fonoteku для відтворення.</string>
-    <key>NSDownloadsFolderUsageDescription</key><string>FooBar Swift відкриває музику з теки Завантаження.</string>
+    <key>NSAppleMusicUsageDescription</key><string>FooFlo Desktop сканує вашу fonoteku для відтворення.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>FooFlo Desktop відкриває музику з теки Завантаження.</string>
 </dict>
 </plist>
 EOF
@@ -53,7 +54,8 @@ INSTALL_DIR="$HOME/Applications"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister
 mkdir -p "$INSTALL_DIR"
 pkill -x FooBarSwift 2>/dev/null || true
-rm -rf "$INSTALL_DIR/$APP"
+rm -rf "$INSTALL_DIR/$APP" "$INSTALL_DIR/$OLD_APP" "$OLD_APP"
+"$LSREGISTER" -u "$INSTALL_DIR/$OLD_APP" 2>/dev/null || true
 cp -R "$APP" "$INSTALL_DIR/"
 "$LSREGISTER" -u "$(pwd)/$APP" 2>/dev/null || true
 "$LSREGISTER" -f "$INSTALL_DIR/$APP" 2>/dev/null || true

@@ -181,7 +181,7 @@ extension AppDelegate {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 760),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "FooBar Swift"
+        window.title = "FooFlo Desktop"
         window.minSize = NSSize(width: 940, height: 520)
         window.isRestorable = false
         window.center()

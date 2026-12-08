@@ -141,13 +141,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
 
     // MARK: menu
 
+    @objc func connectPhoneFromMenu() { PhoneSetup.shared.present(from: window) }
+
     func buildMenu() {
         let main = NSMenu()
-        let appItem = main.addItem(withTitle: "FooBar Swift", action: nil, keyEquivalent: "")
+        let appItem = main.addItem(withTitle: "FooFlo Desktop", action: nil, keyEquivalent: "")
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Налаштування…", action: #selector(openSettings),
                         keyEquivalent: ",")
         appMenu.addItem(withTitle: "Рескан бібліотеки", action: #selector(rescan), keyEquivalent: "r")
+        appMenu.addItem(withTitle: "Підключити телефон…", action: #selector(connectPhoneFromMenu),
+                        keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Вийти", action: #selector(NSApplication.terminate(_:)),
                         keyEquivalent: "q")

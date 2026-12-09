@@ -111,10 +111,14 @@ extension AppDelegate {
         if i >= 0, i < aiTransLines { r = Self.lineRange(aiAnswer.string as NSString, line: i) }
         mark(aiAnswer, old: transActive, new: r)
         transActive = r
-        if scroll, let r { scrollToCenter(aiAnswer, r, animated: animated) }
+        if scroll, let r { scrollToCenter(aiAnswer, r, animated: animated, alignWith: lyricsText) }
     }
 
-    func scrollToCenter(_ tv: NSTextView, _ range: NSRange, animated: Bool = true) {
+    /// `alignWith`: put the line at the same height on screen as the middle of
+    /// that other text pane, so the original and the translation sit side by
+    /// side even though the two panes differ in height.
+    func scrollToCenter(_ tv: NSTextView, _ range: NSRange, animated: Bool = true,
+                        alignWith other: NSTextView? = nil) {
         guard let lm = tv.layoutManager, let container = tv.textContainer,
               let sv = tv.enclosingScrollView, tv.window != nil else { return }
         let clip = sv.contentView
@@ -122,7 +126,14 @@ extension AppDelegate {
                                    actualCharacterRange: nil)
         let rect = lm.boundingRect(forGlyphRange: glyphs, in: container)
         let maxY = max(0, tv.frame.height - clip.bounds.height)
-        let y = min(max(0, rect.midY + tv.textContainerInset.height - clip.bounds.height / 2), maxY).rounded()
+        // distance from the top of this pane at which the line should sit
+        var fromTop = clip.bounds.height / 2
+        if let oclip = other?.enclosingScrollView?.contentView, oclip.window === tv.window {
+            let mine = clip.convert(clip.bounds, to: nil), theirs = oclip.convert(oclip.bounds, to: nil)
+            let d = mine.maxY - theirs.midY
+            if d > 0, d < clip.bounds.height { fromTop = d }
+        }
+        let y = min(max(0, rect.midY + tv.textContainerInset.height - fromTop), maxY).rounded()
         guard abs(clip.bounds.origin.y - y) >= 1 else { return }
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in

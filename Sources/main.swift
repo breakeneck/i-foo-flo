@@ -52,7 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     var timeLabel: NSTextField!
     var playButton: NSButton!
     var loveButton: NSButton!
-    var orderPopup: NSPopUpButton!
+    var shuffleButton: NSButton!
+    var stopAlwaysButton: NSButton!
     var stopOnceButton: NSButton!
     var randomButton: NSButton!
     var lyricsButton: NSButton!

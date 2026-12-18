@@ -54,9 +54,7 @@ extension AppDelegate {
         sortAsc = c.sortAsc
         updateSortIndicators()
         if !c.searchText.isEmpty { search.stringValue = c.searchText }
-        orderPopup.selectItem(at: c.stopAfterMode == "always" ? 2 : (c.shuffle ? 1 : 0))
-        stopOnceButton.state = c.stopAfterMode == "once" ? .on : .off
-        tintToggle(stopOnceButton)
+        syncModeButtons()
         treeVisible = c.treeVisible
         treePane.isHidden = !treeVisible
         setLyricsVisible(c.lyricsEnabled)
@@ -640,17 +638,10 @@ extension AppDelegate {
                                   tip: "Перейти до випадкового треку з поточного списку")
         stopOnceButton = iconButton("stop.circle", size: 16, action: #selector(stopOnceToggled),
                                     tip: "Стоп після поточного треку (⌃S); вимкнеться сама після завершення", toggle: true)
-        orderPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-        orderPopup.controlSize = .small
-        orderPopup.font = .systemFont(ofSize: 11)
-        orderPopup.addItems(withTitles: ["По порядку", "Випадково", "Стоп після кожного"])
-        for (i, sym) in ["arrow.right", "shuffle", "stop.circle"].enumerated() {
-            orderPopup.item(at: i)?.image = UI.symbol(sym, 11)
-        }
-        orderPopup.target = self
-        orderPopup.action = #selector(orderChanged)
-        orderPopup.toolTip = "Порядок відтворення / зупинка після кожного треку"
-        orderPopup.widthAnchor.constraint(equalToConstant: 132).isActive = true
+        stopAlwaysButton = iconButton("pin", size: 14, action: #selector(stopAlwaysToggled),
+                                      tip: "Зафіксувати: стоп після кожного треку", toggle: true)
+        shuffleButton = iconButton("shuffle", size: 14, action: #selector(shuffleToggled),
+                                   tip: "Грати у випадковому порядку", toggle: true)
         let volIcon = NSImageView(image: UI.symbol("speaker.wave.2.fill", 12))
         volIcon.contentTintColor = .secondaryLabelColor
         volSlider = NSSlider(value: 1, minValue: 0, maxValue: 1, target: self, action: #selector(volChanged))
@@ -659,7 +650,7 @@ extension AppDelegate {
         volSlider.widthAnchor.constraint(equalToConstant: 84).isActive = true
 
         let row = NSStackView(views: [artView, info, transport, seekSlider, timeLabel, loveButton, randomButton,
-                                      stopOnceButton, orderPopup, volIcon, volSlider])
+                                      shuffleButton, stopOnceButton, stopAlwaysButton, volIcon, volSlider])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
@@ -669,7 +660,9 @@ extension AppDelegate {
         row.setCustomSpacing(12, after: timeLabel)
         row.setCustomSpacing(2, after: loveButton)
         row.setCustomSpacing(2, after: randomButton)
-        row.setCustomSpacing(12, after: orderPopup)
+        row.setCustomSpacing(2, after: shuffleButton)
+        row.setCustomSpacing(2, after: stopOnceButton)
+        row.setCustomSpacing(12, after: stopAlwaysButton)
         row.setCustomSpacing(4, after: volIcon)
         row.translatesAutoresizingMaskIntoConstraints = false
         bar.addSubview(sep)

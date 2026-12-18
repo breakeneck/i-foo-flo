@@ -39,9 +39,8 @@ extension AppDelegate {
             let mode = Config.shared.stopAfterMode
             if mode == "once" || mode == "always" {
                 if mode == "once" {
-                    Config.shared.stopAfterMode = "off"
-                    self.stopOnceButton.state = .off   // auto-release
-                    self.tintToggle(self.stopOnceButton)
+                    Config.shared.stopAfterMode = "off"   // auto-release
+                    self.syncModeButtons()
                 }
                 self.stopAtStart()
                 return
@@ -206,26 +205,30 @@ extension AppDelegate {
     @objc func nextTrack() { playRelative(1) }
     @objc func prevTrack() { playRelative(-1) }
 
-    @objc func orderChanged() {
-        let idx = orderPopup.indexOfSelectedItem
-        if idx == 2 {
-            Config.shared.stopAfterMode = "always"
-            stopOnceButton.state = .off
-            tintToggle(stopOnceButton)
-        } else {
-            if Config.shared.stopAfterMode == "always" { Config.shared.stopAfterMode = "off" }
-            Config.shared.shuffle = idx == 1
-        }
+    /// the three mode toggles (shuffle, stop once, stop always) mirror Config
+    func syncModeButtons() {
+        let c = Config.shared
+        shuffleButton.state = c.shuffle ? .on : .off
+        stopOnceButton.state = c.stopAfterMode == "once" ? .on : .off
+        stopAlwaysButton.state = c.stopAfterMode == "always" ? .on : .off
+        stopAlwaysButton.image = UI.symbol(c.stopAfterMode == "always" ? "pin.fill" : "pin", 14)
+        [shuffleButton, stopOnceButton, stopAlwaysButton].forEach { tintToggle($0) }
     }
 
+    @objc func shuffleToggled() {
+        Config.shared.shuffle = shuffleButton.state == .on
+        syncModeButtons()
+    }
+
+    /// "once" and "always" exclude each other: turning one on replaces the other
     @objc func stopOnceToggled() {
-        if stopOnceButton.state == .on {
-            Config.shared.stopAfterMode = "once"
-            if orderPopup.indexOfSelectedItem == 2 { orderPopup.selectItem(at: Config.shared.shuffle ? 1 : 0) }
-        } else if Config.shared.stopAfterMode == "once" {
-            Config.shared.stopAfterMode = "off"
-        }
-        tintToggle(stopOnceButton)
+        Config.shared.stopAfterMode = stopOnceButton.state == .on ? "once" : "off"
+        syncModeButtons()
+    }
+
+    @objc func stopAlwaysToggled() {
+        Config.shared.stopAfterMode = stopAlwaysButton.state == .on ? "always" : "off"
+        syncModeButtons()
     }
 
     @objc func jumpToRandom() {

@@ -1,38 +1,57 @@
 # FooFlo
 
-Android client for the foobar-swift music setup: the music library lives on
-a server; FooFlo talks to it over SSH only (no agent, no pairing code).
-Library scanning runs `shared/scan.py` on the server through an exec channel,
-audio is read over SFTP, the library mirror is kept in sqflite, playback is
-`just_audio` (+ `just_audio_background`).
+Phone client for the foobar-swift music setup (Flutter; Android is the
+published build, `ios/` exists but is not finished). The music library lives
+on a server and FooFlo reaches it over SSH only. It plays on the phone or on
+any speaker of Home Assistant.
+
+Design, module contracts and the reasons behind them: `docs/MOBILE.md`.
 
 ## Architecture
 
 ```
-Android (Flutter)                       music server
-┌─────────────────────┐   one SSH     ┌─────────────────────┐
-│ setup screen (QR)   │  connection   │ sshd + python3      │
-│ SshSession          │ ────────────► │ exec: scan.py       │
-│ scanner.dart        │ ◄─ JSON lines │ sftp: audio files   │
-│ sqflite mirror      │ ◄─ SFTP reads └─────────────────────┘
-│ SftpAudioSource     │
-└─────────────────────┘
+phone                                  music server
+┌──────────────────────┐   one SSH   ┌──────────────────────────────┐
+│ ui/                  │ connection  │ exec: scan.py, notes.py      │
+│ PlayerController     │ ──────────► │ sftp: audio files            │
+│  ├ PhoneOutput       │             │ exec: cast_server.py ──┐     │
+│  └ HaOutput          │             └────────────────────────┼─────┘
+└──────────┬───────────┘                    signed LAN URLs   │
+           │ WebSocket   ┌────────────────┐  play_media   ┌───▼─────┐
+           └───────────► │ Home Assistant │ ────────────► │ speaker │
+                         └────────────────┘               └─────────┘
 ```
 
-- `lib/src/transport/` - `SshSession` (connect, keepalive, reconnect, exec,
-  SFTP), `SftpAudioSource` (just_audio `StreamAudioSource`, range = offset
-  read), setup QR parsing, key helpers
-- `lib/src/scanner.dart` - runs `assets/scan.py` (a copy of `shared/scan.py`,
-  checked by a test) and parses its JSON lines
-- `lib/src/library_db.dart` - local mirror `tracks(path, title, artist,
-  album, folder, duration, lyrics)`; a full successful scan replaces it in
-  one transaction, an empty or failed scan changes nothing; tree folders are
-  derived from track paths
-- `lib/src/setup_screen.dart` / `setup_flow.dart` / `connection_screen.dart` -
-  first-run QR screen, QR camera page, manual SSH setup
-- `lib/src/library_screen.dart` - UI
+`lib/src/`:
 
-When `shared/scan.py` changes, copy it: `cp shared/scan.py mobile/assets/scan.py`.
+- `transport/` - `SshSession`, SFTP audio source with read-ahead, setup QR
+- `library/` - scan, local sqflite mirror, folders, search, sorting
+- `playback/` - `PlayerController` (order, queue, stop modes, scrobbling)
+  above exchangeable `AudioOutput`s; lock-screen handler
+- `ha/` - Home Assistant WebSocket client, launcher of the cast server
+- `lyrics/` - synced lyrics, translation and other AI notes (read-only)
+- `fm/` - statistics server client with an offline queue
+- `ui/` - three panes (folders, playlist, lyrics) and the player bar
+
+The scripts in `assets/` are copies of `shared/`; tests check that they are
+identical. After a change: `cp shared/{scan,notes,cast_server}.py mobile/assets/`.
+
+## Tests and demo
+
+```bash
+flutter analyze && flutter test
+flutter run -t tool/demo_main.dart   # the interface with fake data
+HA_URL=... HA_TOKEN_FILE=... flutter test test/ha_live_test.dart
+```
+
+The last one drives real media players: use a throwaway Home Assistant.
+
+## Speakers through Home Assistant
+
+Settings -> Home Assistant: address and a long-lived access token (profile ->
+Security), preferably of a separate non-admin user. The token is kept in the
+phone's secure storage. The speaker fetches the file from the music server
+itself, so both must be on the same LAN (TCP 45700-45719 on the server).
 
 ## Setup flow
 
@@ -58,8 +77,8 @@ Optional env: `JAVA_HOME`, `ANDROID_HOME`, `FLUTTER`, `GRADLE_OPTS`,
 touching `mobile/`), `ALLOW_DIRTY=1`. The build number is
 `git rev-list --count HEAD`, the version name comes from `pubspec.yaml`.
 
-The script builds a debug APK (signed with the build machine's debug key, so
-it installs over the existing app), uploads `foofloo-<code>.apk`, then
+The script builds a release APK (signed with the build machine's debug key,
+so it installs over the existing app), uploads `foofloo-<code>.apk`, then
 `latest.json`, and keeps the 3 newest APKs on the server.
 
 How updates reach the phone: on start FooFlo silently fetches
@@ -68,7 +87,3 @@ installed one it offers the update (also available from Settings, "Переві�
 оновлення"). The APK is downloaded, checked against the size and sha256 from
 the manifest, and handed to the system installer; on first use Android asks
 to allow installs from FooFlo.
-
-## Roadmap
-
-See `docs/ANDROID_PLAN.md` (audio_service handler, FM statistics, lyrics, ...).

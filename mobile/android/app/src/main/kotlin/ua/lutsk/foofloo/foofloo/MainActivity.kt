@@ -10,8 +10,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
-// Must stay an AudioServiceActivity: background audio (just_audio_background)
-// needs the engine cached by audio_service.
+// Must stay an AudioServiceActivity: background audio (audio_service)
+// needs the engine it caches.
 class MainActivity : AudioServiceActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)

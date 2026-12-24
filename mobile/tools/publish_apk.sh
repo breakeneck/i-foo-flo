@@ -28,14 +28,14 @@ name="$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' "$mobile_dir/p
 [[ -n "$name" ]] || { echo "cannot read version from pubspec.yaml" >&2; exit 1; }
 notes="${NOTES:-$(git -C "$repo_dir" log -1 --format=%s -- mobile)}"
 
-# Debug build on purpose: it is signed with this build machine's debug key,
-# the same key as the app already installed on the phone, so the update
-# installs over it without uninstalling.
+# Release build signed with this build machine's debug key (see build.gradle.kts):
+# the same key as the app already on the phone, so the update installs over it.
+# Release matters: SSH runs in Dart and is several times slower in a debug build.
 cd "$mobile_dir"
-"$FLUTTER" build apk --debug --target-platform android-arm64 \
+"$FLUTTER" build apk --release --target-platform android-arm64 \
   --build-number "$code" --build-name "$name"
 
-src="$mobile_dir/build/app/outputs/flutter-apk/app-debug.apk"
+src="$mobile_dir/build/app/outputs/flutter-apk/app-release.apk"
 [[ -f "$src" ]] || { echo "APK not found: $src" >&2; exit 1; }
 
 out="$(mktemp -d)"

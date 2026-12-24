@@ -10,10 +10,10 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <application
-        android:label="foofloo"
+        android:label="FooFlo"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="true"><!-- just_audio's loopback proxy is plain http -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -37,7 +37,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- Background audio (just_audio_background / audio_service). Without
+        <!-- Background audio (audio_service). Without
              this service the player waits for it forever and nothing plays. -->
         <service
             android:name="com.ryanheise.audioservice.AudioService"

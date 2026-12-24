@@ -14,7 +14,6 @@ dependencies:
   sqflite: ^2.3.0
   path: ^1.9.0
   flutter_secure_storage: ^9.0.0
-  just_audio_background: ^0.0.1-beta.17
   shared_preferences: ^2.5.5
   dartssh2: ^4.3.0
   pinenacl: ^0.6.0
@@ -23,6 +22,10 @@ dependencies:
   crypto: ^3.0.3
   path_provider: ^2.1.5
   scrollable_positioned_list: ^0.3.8
+  audio_service: ^0.18.19
+  audio_session: ^0.1.25
+  webview_flutter: ^4.13.1
+  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:
@@ -34,3 +37,5 @@ flutter:
   uses-material-design: true
   assets:
     - assets/scan.py
+    - assets/notes.py
+    - assets/cast_server.py

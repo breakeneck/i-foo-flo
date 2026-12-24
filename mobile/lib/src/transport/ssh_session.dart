@@ -487,8 +487,11 @@ class SshSession with WidgetsBindingObserver {
   /// Forgets the cached SFTP channel (it died while the connection is
   /// alive); the next [sftp] call opens a fresh one.
   void resetSftp() {
+    final old = _sftp;
     _sftp = null;
     _sftpFor = null;
+    // Closed, or every reset leaks a channel until the server's MaxSessions.
+    if (old != null) unawaited(old.close().then((_) {}, onError: (_) {}));
   }
 
   static String _short(String cmd) =>

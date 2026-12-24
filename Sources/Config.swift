@@ -44,6 +44,57 @@ final class Config {
         get { d.object(forKey: "cfg.fm_enabled") as? Bool ?? true }
         set { d.set(newValue, forKey: "cfg.fm_enabled") }
     }
+    /// Home Assistant (speakers): address and long-lived token; shared with the phone
+    var haURL: String {
+        get { d.string(forKey: "cfg.ha_url") ?? "" }
+        set { d.set(newValue, forKey: "cfg.ha_url") }
+    }
+    var haToken: String {
+        get { d.string(forKey: "cfg.ha_token") ?? "" }
+        set { d.set(newValue, forKey: "cfg.ha_token") }
+    }
+    /// where sound comes out: "mac" or a media_player entity id (remembered across restarts)
+    var outputId: String {
+        get { d.string(forKey: "cfg.output_id") ?? "mac" }
+        set { d.set(newValue, forKey: "cfg.output_id") }
+    }
+    /// the speaker's name as last seen, to show before Home Assistant answers
+    var outputName: String {
+        get { d.string(forKey: "cfg.output_name") ?? "" }
+        set { d.set(newValue, forKey: "cfg.output_name") }
+    }
+    /// random stable id of this installation (8 hex), put into cast URLs as `?by=`
+    var deviceId: String {
+        if let v = d.string(forKey: "cfg.device_id"), v.count == 8 { return v }
+        let v = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(8))
+        d.set(v, forKey: "cfg.device_id")
+        return v
+    }
+
+    // MARK: shared settings (see SettingsSync): values + the time the user last changed them
+    func syncValue(_ key: String) -> String {
+        switch key {
+        case "ha_url": return haURL
+        case "ha_token": return haToken
+        case "fm_server": return d.string(forKey: "cfg.fm_server") ?? ""   // raw: no default
+        case "fm_token": return fmToken
+        case "genius_token": return geniusToken
+        default: return ""
+        }
+    }
+    func setSyncValue(_ key: String, _ v: String) {
+        switch key {
+        case "ha_url": haURL = v
+        case "ha_token": haToken = v
+        case "fm_server": if v.isEmpty { d.removeObject(forKey: "cfg.fm_server") } else { fmServer = v }
+        case "fm_token": fmToken = v
+        case "genius_token": geniusToken = v
+        default: break
+        }
+    }
+    func syncStamp(_ key: String) -> Double { d.object(forKey: "cfg.sync_t.\(key)") as? Double ?? 0 }
+    func setSyncStamp(_ key: String, _ t: Double) { d.set(t, forKey: "cfg.sync_t.\(key)") }
+
     /// "Підключити телефон": SSH address/port/user/root as the phone sees them
     var phoneHost: String {
         get { d.string(forKey: "cfg.phone_host") ?? "" }
@@ -191,4 +242,13 @@ final class Config {
         get { d.stringArray(forKey: "cfg.queue_keys") ?? [] }
         set { d.set(newValue, forKey: "cfg.queue_keys") }
     }
+}
+
+/// SettingsSync's view of Config
+@MainActor
+final class ConfigSettingsStore: SettingsStore {
+    func value(_ key: String) -> String { Config.shared.syncValue(key) }
+    func setValue(_ key: String, _ v: String) { Config.shared.setSyncValue(key, v) }
+    func stamp(_ key: String) -> Double { Config.shared.syncStamp(key) }
+    func setStamp(_ key: String, _ t: Double) { Config.shared.setSyncStamp(key, t) }
 }

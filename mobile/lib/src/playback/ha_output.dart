@@ -17,6 +17,10 @@ class HaOutput implements AudioOutput {
   final String entityId;
   final String? _fallbackName;
 
+  /// This installation's device id. A playing cast URL is adopted only when
+  /// its `by` is this id (null: any, for tests of a single device).
+  final String? ownId;
+
   /// The speaker must report our track as playing within this time; one
   /// automatic retry with a fresh server follows before an error is shown.
   final Duration loadTimeout;
@@ -34,6 +38,7 @@ class HaOutput implements AudioOutput {
     required this.cast,
     required this.entityId,
     String? name,
+    this.ownId,
     this.loadTimeout = const Duration(seconds: 10),
     this.volumeInterval = const Duration(milliseconds: 150),
     this.echoWindow = const Duration(seconds: 1),
@@ -84,7 +89,12 @@ class HaOutput implements AudioOutput {
 
   static bool _samePath(String? contentId, Uri? u) {
     if (u == null || contentId == null) return false;
-    return contentId == u.toString() || Uri.tryParse(contentId)?.path == u.path;
+    if (contentId == u.toString()) return true;
+    final c = Uri.tryParse(contentId);
+    // Another device signs its own URL for the same track: not ours.
+    return c != null &&
+        c.path == u.path &&
+        c.queryParameters['by'] == u.queryParameters['by'];
   }
 
   bool _holdsOurs(HaEntity? e) =>
@@ -124,6 +134,7 @@ class HaOutput implements AudioOutput {
     final id = e.contentId;
     final u = id == null ? null : Uri.tryParse(id);
     if (u == null || u.pathSegments.length != 3) return null;
+    if (ownId != null && u.queryParameters['by'] != ownId) return null;
     var name = u.pathSegments[2];
     final dot = name.lastIndexOf('.');
     if (dot >= 0) name = name.substring(0, dot);

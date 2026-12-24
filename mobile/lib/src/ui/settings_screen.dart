@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app.dart';
+import '../core/settings.dart';
 import '../ha/ha_client.dart';
 import '../transport/ssh_session.dart';
 import '../update/update_prompt.dart';
@@ -28,6 +31,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final _fmServer = TextEditingController(text: app.settings.fmServer);
   late final _fmToken = TextEditingController(text: app.settings.fmToken);
   late final _genius = TextEditingController(text: app.settings.geniusToken);
+  final _focus = {for (final k in syncKeys) k: FocusNode()};
+  late final _fields = {
+    'ha_url': _haUrl,
+    'ha_token': _haToken,
+    'fm_server': _fmServer,
+    'fm_token': _fmToken,
+    'genius_token': _genius,
+  };
+
+  /// What each field held when it was last filled from the settings: a field
+  /// whose text still equals this was not edited by the user.
+  late final _base = {for (final e in _fields.entries) e.key: e.value.text};
+  StreamSubscription<Set<String>>? _syncSub;
   String? _haResult;
   bool _haOk = false;
   bool _haBusy = false;
@@ -43,6 +59,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    _syncSub = app.settings.syncedKeys.listen(_refresh);
+    app.sync?.onOpened();
     if (widget.focusHa) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final c = _haKey.currentContext;
@@ -53,9 +71,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    _syncSub?.cancel();
     _saveHa();
     _saveFm();
     _saveGenius();
+    for (final f in _focus.values) {
+      f.dispose();
+    }
     for (final c in [_haUrl, _haToken, _fmServer, _fmToken, _genius]) {
       c.dispose();
     }
@@ -64,26 +86,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   // ---- saving ----
 
+  /// Values changed by a sync: fill the fields the user is not editing.
+  void _refresh(Set<String> keys) {
+    if (!mounted) return;
+    for (final k in keys) {
+      final f = _fields[k]!;
+      if (_focus[k]!.hasFocus && f.text != _base[k]) continue; // being typed
+      _fill(k);
+    }
+  }
+
+  void _fill(String k) {
+    final v = k == 'fm_server' ? app.settings.fmServer : app.settings.syncValue(k);
+    _fields[k]!.text = v;
+    _base[k] = v;
+  }
+
+  /// The user's edit of field [k], or null when the field was not edited. A
+  /// field that was not edited is refreshed instead (a sync may have changed
+  /// the value while the field had focus), so it never writes old text back.
+  String? _edited(String k) {
+    final t = _fields[k]!.text.trim();
+    if (t == _base[k]!.trim()) {
+      final cur = k == 'fm_server' ? app.settings.fmServer : app.settings.syncValue(k);
+      if (cur != t) _fill(k);
+      return null;
+    }
+    _base[k] = _fields[k]!.text;
+    return t;
+  }
+
   void _saveHa() {
     if (_discard) return;
     final s = app.settings;
-    final url = _haUrl.text.trim(), token = _haToken.text.trim();
-    if (url != s.haUrl) s.haUrl = url;
-    if (token != s.haToken) s.setHaToken(token);
+    final url = _edited('ha_url'), token = _edited('ha_token');
+    if (url != null) s.haUrl = url;
+    if (token != null) s.setHaToken(token);
   }
 
   void _saveFm() {
     if (_discard) return;
     final s = app.settings;
-    final server = _fmServer.text.trim(), token = _fmToken.text.trim();
-    if (server.isNotEmpty && server != s.fmServer) s.fmServer = server;
-    if (token != s.fmToken) s.setFmToken(token);
+    final server = _edited('fm_server'), token = _edited('fm_token');
+    if (server != null && server.isNotEmpty) s.fmServer = server;
+    if (token != null) s.setFmToken(token);
   }
 
   void _saveGenius() {
     if (_discard) return;
-    final t = _genius.text.trim();
-    if (t != app.settings.geniusToken) app.settings.setGeniusToken(t);
+    final t = _edited('genius_token');
+    if (t != null) app.settings.setGeniusToken(t);
   }
 
   Future<void> _checkHa() async {
@@ -146,8 +198,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _scanQr() async {
     final ok = await scanAndApplySetupQr(context, settings: app.settings);
     if (!ok || !mounted) return;
-    _fmServer.text = app.settings.fmServer;
-    _fmToken.text = app.settings.fmToken;
+    _fill('fm_server');
+    _fill('fm_token');
     app.library.rescan();
     setState(() {});
   }
@@ -250,6 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: _SecretField(
                 controller: _genius,
+                focusNode: _focus['genius_token'],
                 label: 'Токен Genius (необов’язково)',
                 onCommit: _saveGenius,
               ),
@@ -329,9 +382,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Text('Через Home Assistant можна грати на будь-якій його колонці, '
             'наприклад Google Home Mini.'),
+        const SizedBox(height: 4),
+        const Text('Адреса й токени (Home Assistant, статистика, Genius) спільні для Мака й телефона.',
+            style: TextStyle(fontSize: 12)),
         const SizedBox(height: 12),
         TextField(
           controller: _haUrl,
+          focusNode: _focus['ha_url'],
           keyboardType: TextInputType.url,
           autocorrect: false,
           decoration: const InputDecoration(
@@ -344,6 +401,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 12),
         _SecretField(
           controller: _haToken,
+          focusNode: _focus['ha_token'],
           label: 'Довготривалий токен',
           onCommit: _saveHa,
         ),
@@ -410,6 +468,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         TextField(
           controller: _fmServer,
+          focusNode: _focus['fm_server'],
           keyboardType: TextInputType.url,
           autocorrect: false,
           decoration: const InputDecoration(
@@ -417,7 +476,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onSubmitted: (_) => _saveFm(),
         ),
         const SizedBox(height: 12),
-        _SecretField(controller: _fmToken, label: 'Токен', onCommit: _saveFm),
+        _SecretField(
+            controller: _fmToken,
+            focusNode: _focus['fm_token'],
+            label: 'Токен',
+            onCommit: _saveFm),
         const SizedBox(height: 8),
         Row(children: [
           FilledButton.tonal(
@@ -451,8 +514,12 @@ class _SecretField extends StatefulWidget {
   final TextEditingController controller;
   final String label;
   final VoidCallback onCommit;
+  final FocusNode? focusNode;
   const _SecretField(
-      {required this.controller, required this.label, required this.onCommit});
+      {required this.controller,
+      required this.label,
+      required this.onCommit,
+      this.focusNode});
 
   @override
   State<_SecretField> createState() => _SecretFieldState();
@@ -476,6 +543,7 @@ class _SecretFieldState extends State<_SecretField> {
         },
         child: TextField(
           controller: widget.controller,
+          focusNode: widget.focusNode,
           obscureText: _hidden,
           autocorrect: false,
           enableSuggestions: false,

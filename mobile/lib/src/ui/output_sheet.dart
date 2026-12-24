@@ -7,6 +7,7 @@ import 'player_bar.dart' show VolumeRow;
 import 'settings_screen.dart';
 
 Future<void> showOutputSheet(BuildContext context, App app) {
+  app.sync?.onOpened();
   return showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,

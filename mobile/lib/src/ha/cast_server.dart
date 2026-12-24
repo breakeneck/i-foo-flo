@@ -31,14 +31,19 @@ class CastServer implements CastUrls {
   final String Function() _configKey;
   final Duration validity;
 
+  /// Our device id; goes into the URL as `?by=`. The server ignores it.
+  final String? Function() _deviceId;
+
   CastServer({
+    String? Function()? deviceId,
     String Function()? root,
     Future<String> Function(String cmd)? run,
     Future<String> Function()? loadScript,
     DateTime Function()? now,
     String Function()? configKey,
     this.validity = const Duration(hours: 24),
-  })  : _root = root ?? (() => SshSession.instance.config.root),
+  })  : _deviceId = deviceId ?? (() => null),
+        _root = root ?? (() => SshSession.instance.config.root),
         _run = run ?? ((cmd) => SshSession.instance.exec(cmd)),
         _loadScript =
             loadScript ?? (() => rootBundle.loadString('assets/cast_server.py')),
@@ -88,14 +93,15 @@ class CastServer implements CastUrls {
       rethrow;
     }
     return sign(info.base, info.secret, track.path,
-        _now().add(validity).millisecondsSinceEpoch ~/ 1000);
+        _now().add(validity).millisecondsSinceEpoch ~/ 1000,
+        by: _deviceId());
   }
 
   @override
   void invalidate() => _info = null;
 
   /// `<base>/<sig>/<exp>/<base64url(path)>.<ext>`, see cast_server.py.
-  static Uri sign(Uri base, String secret, String path, int exp) {
+  static Uri sign(Uri base, String secret, String path, int exp, {String? by}) {
     final mac = Hmac(sha256, utf8.encode(secret))
         .convert(utf8.encode('$exp\n$path'))
         .toString();
@@ -104,6 +110,8 @@ class CastServer implements CastUrls {
     final ext = dot < 0
         ? ''
         : path.substring(dot + 1).toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
-    return base.replace(path: '/$mac/$exp/$name${ext.isEmpty ? '' : '.$ext'}');
+    return base.replace(
+        path: '/$mac/$exp/$name${ext.isEmpty ? '' : '.$ext'}',
+        queryParameters: by == null || by.isEmpty ? null : {'by': by});
   }
 }

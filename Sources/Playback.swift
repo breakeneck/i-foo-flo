@@ -64,16 +64,38 @@ extension AppDelegate {
             guard let self, self.nowPlaying != nil else { return }
             self.playbackFailedAt = Config.shared.lastTrackPos
             self.nowArtistLink.isHidden = true; self.nowAlbumLink.isHidden = true; self.nowDash.isHidden = true
-            self.nowSub.stringValue = "⚠︎ не вдалося відкрити: \(msg)"
+            self.nowSub.stringValue = "⚠︎ \(msg)"
             self.nowSub.textColor = .systemRed
             self.updatePlayButton()
             SshMonitor.shared.checkNow()   // a dead link shows up in the status right away
+        }
+        player.onNotice = { [weak self] msg in
+            guard let self, let t = self.nowPlaying, self.playbackFailedAt == nil else { return }
+            if let msg {
+                self.nowArtistLink.isHidden = true; self.nowAlbumLink.isHidden = true; self.nowDash.isHidden = true
+                self.nowSub.stringValue = msg
+                self.nowSub.textColor = .systemOrange
+            } else {
+                self.showNowPlaying(t)
+            }
+        }
+        player.onVolume = { [weak self] in self?.syncVolumeSlider() }
+        player.onOutputChanged = { [weak self] in self?.outputChanged() }
+        player.onAdopted = { [weak self] t, pos, playing in
+            self?.startTrack(t, at: pos, autoplay: playing, adopting: true)
+        }
+        player.speakerResolver = { [weak self] t in self?.speakerTrack(for: t) }
+        player.trackFinder = { [weak self] path in self?.lib.tracks.first { $0.remotePath == path } }
+        player.durationLookup = { [weak self] t in
+            guard let self else { return nil }
+            let key = self.trackKey(t)
+            return self.lib.tracks.first { self.trackKey($0) == key }?.duration
         }
     }
 
     /// the finished track stays loaded, paused at 0:00 (a new play = a new listen)
     func stopAtStart() {
-        player.av.pause()
+        player.pause()
         player.seek(0)
         seekSlider.doubleValue = 0
         playedSeconds = 0
@@ -141,7 +163,9 @@ extension AppDelegate {
 
     /// put a track into the player. `pos` > 0 resumes mid-track; `autoplay`
     /// false leaves it paused there (session restore)
-    func startTrack(_ track: Track, at pos: TimeInterval = 0, autoplay: Bool = true) {
+    /// `adopting`: the speaker already plays this track (found after a restart): the player is
+    /// not touched and nothing is counted as listened yet.
+    func startTrack(_ track: Track, at pos: TimeInterval = 0, autoplay: Bool = true, adopting: Bool = false) {
         scrobbleIfNeeded()
         var t = track
         if t.isRemote, let rp = t.remotePath, let host = remoteHost(for: rp) {
@@ -155,12 +179,12 @@ extension AppDelegate {
         currentPlayingPath = t.dirPath
         currentPlayingKey = key
         queueIndex = filtered.firstIndex { trackKey($0) == key } ?? -1
-        playStartTime = autoplay ? Date() : nil
+        playStartTime = autoplay && !adopting ? Date() : nil
         playedSeconds = 0
-        lastScrobbledPath = nil
+        lastScrobbledPath = adopting ? key : nil   // what played before the restart is not counted again
         Config.shared.lastTrackKey = key
         Config.shared.lastTrackPos = pos
-        player.play(t, startAt: pos, autoplay: autoplay)
+        if !adopting { player.play(t, startAt: pos, autoplay: autoplay) }
         seekSlider.doubleValue = t.duration > 0 ? min(1, pos / t.duration) : 0
         timeLabel.stringValue = "\(fmt(pos)) / \(fmt(t.duration))"
         showNowPlaying(t)
@@ -188,7 +212,7 @@ extension AppDelegate {
     }
 
     @objc func togglePlay() {
-        if player.av.currentItem == nil {
+        if !player.hasItem {
             if let fi = filteredIndex(forRow: table.selectedRow) ?? (filtered.isEmpty ? nil : 0) { playRow(fi) }
             return
         }
@@ -257,7 +281,7 @@ extension AppDelegate {
 
     @objc func seeked() {
         let dur = player.knownDuration > 0 ? player.knownDuration : (nowPlaying?.duration ?? 0)
-        guard dur > 0, player.av.currentItem != nil else { return }
+        guard dur > 0, player.hasItem else { return }
         let target = seekSlider.doubleValue * dur
         // while the knob is being dragged only the clock moves; seek on release
         let ev = NSApp.currentEvent?.type
@@ -275,7 +299,7 @@ extension AppDelegate {
 
     @objc func volChanged() {
         player.volume = Float(volSlider.doubleValue)
-        Config.shared.volume = player.volume
+        if player.isLocal { Config.shared.volume = player.macVolume }   // a speaker's volume is not the Mac's
     }
 
     // MARK: FM stats for the track in the player

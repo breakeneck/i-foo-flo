@@ -28,6 +28,10 @@ open "FooFlo Desktop.app"
   (`pending`, FIFO, повтор кожні ~5 хв), синхронізація зі `/api/stats` при старті,
   одноразовий імпорт локальної історії; клік по артисту/альбому, ⓘ у заголовку групи
   та пункти контекстного меню відкривають сторінки сервера у вікні-попапі
+- Колонки через Home Assistant (Google Home Mini та ін.): кнопка виходу біля гучності, гучність
+  синхронна в обидва боки, відтворення йде з музичного сервера (`shared/cast_server.py`, запускається
+  по SSH), Mac лише керує і не засинає, поки колонка грає. Адреса й токен HA (як і токени FM та Genius)
+  спільні з телефоном: `shared/settings.py` зливає їх на сервері, див. вкладку «Home Assistant»
 - 🔀 рандомний порядок, ♡ лайк, 📜 тексти, медіа-клавіші + Now Playing
 - Налаштування: бібліотека, статистика (URL сервера, токен, перевірка), тексти;
   конфіг імпортується одного разу з `~/dev/foobar-qt/config.json`
@@ -38,7 +42,9 @@ open "FooFlo Desktop.app"
 | Файл | Призначення |
 |---|---|
 | `Sources/main.swift` | UI, таблиця з групуванням, транспорт, бекфілл |
-| `Sources/Player.swift` | AVPlayer + періодичний time observer |
+| `Sources/Player.swift` | єдиний фасад відтворення: AVPlayer (цей Mac) або колонка |
+| `Sources/HaClient.swift`, `HaSpeaker.swift`, `CastServer.swift` | Home Assistant WebSocket, одна колонка, URL-и з музичного сервера (без AppKit) |
+| `Sources/SettingsSync.swift`, `OutputUI.swift` | спільні налаштування з телефоном; вибір виходу в плеєрі |
 | `Sources/Library.swift` | скан локальний/SFTP, парсинг назв |
 | `Sources/Sftp.swift` | `ssh` раннер + loopback HTTP-проксі |
 | `Sources/Lyrics.swift` | LRCLIB/Genius, LRC-парсер |

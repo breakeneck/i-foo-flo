@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     var nowSubRow: NSStackView!
     var seekSlider: NSSlider!
     var volSlider: NSSlider!
+    var outputButton: NSButton!
     var timeLabel: NSTextField!
     var playButton: NSButton!
     var loveButton: NSButton!

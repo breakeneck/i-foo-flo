@@ -48,8 +48,8 @@ extension AppDelegate {
 
         // UI state first, so the very first filter pass already uses it
         let c = Config.shared
-        player.volume = c.volume
-        volSlider.doubleValue = Double(player.volume)
+        player.macVolume = c.volume
+        setupOutputs()
         sortKey = c.sortKey
         sortAsc = c.sortAsc
         updateSortIndicators()
@@ -649,8 +649,10 @@ extension AppDelegate {
         volSlider.controlSize = .small
         volSlider.widthAnchor.constraint(equalToConstant: 84).isActive = true
 
+        outputButton = iconButton("laptopcomputer", size: 15, action: #selector(outputClicked),
+                                  tip: "Де грає: цей Mac")
         let row = NSStackView(views: [artView, info, transport, seekSlider, timeLabel, loveButton, randomButton,
-                                      shuffleButton, stopOnceButton, stopAlwaysButton, volIcon, volSlider])
+                                      shuffleButton, stopOnceButton, stopAlwaysButton, outputButton, volIcon, volSlider])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
@@ -663,6 +665,7 @@ extension AppDelegate {
         row.setCustomSpacing(2, after: shuffleButton)
         row.setCustomSpacing(2, after: stopOnceButton)
         row.setCustomSpacing(12, after: stopAlwaysButton)
+        row.setCustomSpacing(6, after: outputButton)
         row.setCustomSpacing(4, after: volIcon)
         row.translatesAutoresizingMaskIntoConstraints = false
         bar.addSubview(sep)
@@ -876,7 +879,9 @@ extension AppDelegate {
     /// the link was down and is back: refresh the library, resume a failed stream
     func sshCameBack() {
         lib.scan()
-        if let pos = playbackFailedAt, let t = nowPlaying { startTrack(t, at: pos, autoplay: true) }
+        Task { await SettingsSync.shared.syncIfDue(minInterval: 10) }
+        // a dead stream is reopened; a speaker is never started by itself
+        if player.isLocal, let pos = playbackFailedAt, let t = nowPlaying { startTrack(t, at: pos, autoplay: true) }
     }
 
     func updateFmStatus() {
@@ -917,14 +922,14 @@ extension AppDelegate {
     func saveSession() {
         guard sessionReady else { return }
         let c = Config.shared
-        c.volume = player.volume
+        c.volume = player.macVolume   // the Mac's own volume, never a speaker's
         c.searchText = search.stringValue
         c.folderFilterPath = folderFilter ?? ""
         c.treeFilterText = treeSearch.stringValue
         c.playlistScrollY = Double(playlistScroll?.contentView.bounds.origin.y ?? 0)
         if let t = track(forRow: table.selectedRow) { c.selectedTrackKey = trackKey(t) }
         if treeQuery.isEmpty { c.treeExpanded = expandedTreePaths() }   // a filtered tree shows clones
-        if player.av.currentItem != nil, playbackFailedAt == nil { c.lastTrackPos = player.position }
+        if player.hasItem, playbackFailedAt == nil { c.lastTrackPos = player.position }
     }
 
     /// expanded folders + the selected folder, after any tree rebuild
@@ -981,11 +986,13 @@ extension AppDelegate {
         // the track that was in the player: same position, playing or paused as it was
         let key = c.lastTrackKey
         if !key.isEmpty, let t = lib.tracks.first(where: { trackKey($0) == key }) {
-            let resume = c.wasPlaying
+            // never start sound on a speaker just because the app started
+            let resume = c.wasPlaying && player.isLocal
             var pos = c.lastTrackPos
             if t.duration > 0, pos > t.duration - 3 { pos = 0 }
             startTrack(t, at: pos, autoplay: resume)
         }
+        player.beginAdopt()   // a speaker that already plays our track is taken over as it is
         DispatchQueue.main.async {
             if savedY > 0 {
                 self.playlistScroll.contentView.scroll(to: NSPoint(x: 0, y: savedY))

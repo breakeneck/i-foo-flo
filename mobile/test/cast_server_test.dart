@@ -22,6 +22,18 @@ void main() {
   });
 
   group('CastServer', () {
+    test('the device id goes into the URL as ?by=', () async {
+      final s = CastServer(
+        root: () => '/m',
+        deviceId: () => 'abcd1234',
+        loadScript: () async => '',
+        run: (c) async => '{"base":"http://h:1","secret":"k"}',
+      );
+      final u = await s.urlFor(const Track(path: '/m/a.mp3'));
+      expect(u.queryParameters, {'by': 'abcd1234'});
+      expect(u.pathSegments.length, 3);
+    });
+
     test('runs the script with the root and signs per track', () async {
       String? cmd;
       var runs = 0;
@@ -171,6 +183,11 @@ void main() {
       var r = await req(a);
       expect(r.statusCode, 200);
       expect(r.headers.contentType.toString(), 'audio/mpeg');
+      expect(await body(r), bytes);
+
+      // a query string (?by=<device id>) is ignored
+      r = await req(a.replace(queryParameters: {'by': 'abcd1234'}));
+      expect(r.statusCode, 200);
       expect(await body(r), bytes);
 
       r = await req(a, range: 'bytes=10-19');

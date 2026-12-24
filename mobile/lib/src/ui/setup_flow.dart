@@ -15,8 +15,9 @@ Future<void> saveFmFromQr(SetupConfig cfg, AppSettings? settings) async {
     await PrefsSshStore().saveFm(cfg.fmServer, cfg.fmToken);
     return;
   }
-  if (cfg.fmServer != null) settings.fmServer = cfg.fmServer!;
-  if (cfg.fmToken != null) await settings.setFmToken(cfg.fmToken!);
+  // From the QR: time stamp 0, not "changed by the user now".
+  if (cfg.fmServer != null) await settings.applyLocal('fm_server', cfg.fmServer!);
+  if (cfg.fmToken != null) await settings.applyLocal('fm_token', cfg.fmToken!);
 }
 
 Future<void> applySetupConfig(SetupConfig cfg,

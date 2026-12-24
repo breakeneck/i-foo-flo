@@ -1,4 +1,4 @@
-// Settings window — Бібліотека / Лірика / AI / Статистика.
+// Settings window — Бібліотека / Лірика / AI / Статистика / Home Assistant.
 
 import AppKit
 
@@ -17,11 +17,16 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private var serverField: NSTextField!
     private var tokenField: NSSecureTextField!
     private var statusLabel: NSTextField!
+    private var haURLField: NSTextField!
+    private var haTokenField: NSSecureTextField!
+    private var haStatusLabel: NSTextField!
 
     func show(tab: Int = 0) {
         if window == nil { build() }
         (window!.contentView as? NSTabView)?.selectTabViewItem(at: tab)
         reloadDirs()
+        refreshShared()
+        Task { await SettingsSync.shared.syncIfDue(minInterval: 10) }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -102,9 +107,12 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         gLabel.font = .systemFont(ofSize: 11)
         geniusField = NSTextField(string: Config.shared.geniusToken)
         geniusField.placeholderString = "згенерувати на api.genius.com"
+        let lyrShared = NSTextField(labelWithString: "Токен спільний з телефоном (синхронізується через сервер).")
+        lyrShared.font = .systemFont(ofSize: 11)
+        lyrShared.textColor = .secondaryLabelColor
         let lyrSave = NSButton(title: "Зберегти", target: self, action: #selector(saveLyrics))
         lyrSave.bezelStyle = .rounded
-        let lyrStack = NSStackView(views: [lyricsCheck, gLabel, geniusField, lyrSave])
+        let lyrStack = NSStackView(views: [lyricsCheck, gLabel, geniusField, lyrShared, lyrSave])
         lyrStack.orientation = .vertical
         lyrStack.alignment = .leading
         lyrStack.translatesAutoresizingMaskIntoConstraints = false
@@ -174,11 +182,15 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         fmSave.bezelStyle = .rounded
         let openBtn = NSButton(title: "Відкрити сайт", target: self, action: #selector(openFmSite))
         openBtn.bezelStyle = .rounded
+        let fmShared = NSTextField(labelWithString: "Сервер і токен спільні з телефоном (синхронізуються через сервер).")
+        fmShared.font = .systemFont(ofSize: 11)
+        fmShared.textColor = .secondaryLabelColor
         let grid = NSGridView(views: [
             [NSTextField(labelWithString: "Сервер:"), serverField],
             [NSTextField(labelWithString: "Токен:"), tokenField],
             [NSView(), NSStackView(views: [testBtn, fmSave, openBtn])],
             [NSView(), statusLabel],
+            [NSView(), fmShared],
         ])
         grid.rowSpacing = 8
         grid.columnSpacing = 8
@@ -199,7 +211,77 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
         fmTab.view = fmView
         tabs.addTabViewItem(fmTab)
 
+        // --- Home Assistant tab (speakers)
+        let haTab = NSTabViewItem(identifier: "ha")
+        haTab.label = "Home Assistant"
+        let haView = NSView()
+        haURLField = NSTextField(string: Config.shared.haURL)
+        haURLField.placeholderString = "http://homeassistant.local:8123"
+        haTokenField = NSSecureTextField(string: Config.shared.haToken)
+        haTokenField.placeholderString = "довготривалий токен доступу"
+        haStatusLabel = NSTextField(labelWithString: "")
+        haStatusLabel.font = .systemFont(ofSize: 11)
+        haStatusLabel.lineBreakMode = .byTruncatingTail
+        let haTest = NSButton(title: "Перевірити", target: self, action: #selector(testHA))
+        haTest.bezelStyle = .rounded
+        let haSave = NSButton(title: "Зберегти", target: self, action: #selector(saveHA))
+        haSave.bezelStyle = .rounded
+        let haIntro = NSTextField(wrappingLabelWithString:
+            "Через Home Assistant музика грає на колонках (Google Home Mini та інших): кнопка біля гучності в плеєрі.")
+        haIntro.font = .systemFont(ofSize: 11)
+        haIntro.textColor = .secondaryLabelColor
+        let haHint = NSTextField(wrappingLabelWithString:
+            "Токен: у Home Assistant відкрийте свій профіль → Безпека → Довготривалі токени → Створити токен. "
+            + "Краще створити окремого користувача без прав адміністратора й токен для нього.")
+        haHint.font = .systemFont(ofSize: 11)
+        haHint.textColor = .secondaryLabelColor
+        let haShared = NSTextField(labelWithString: "Адреса й токен спільні з телефоном (синхронізуються через сервер).")
+        haShared.font = .systemFont(ofSize: 11)
+        haShared.textColor = .secondaryLabelColor
+        let haGrid = NSGridView(views: [
+            [NSTextField(labelWithString: "Адреса:"), haURLField],
+            [NSTextField(labelWithString: "Токен:"), haTokenField],
+            [NSView(), NSStackView(views: [haTest, haSave])],
+            [NSView(), haStatusLabel],
+        ])
+        haGrid.rowSpacing = 8
+        haGrid.columnSpacing = 8
+        haGrid.translatesAutoresizingMaskIntoConstraints = false
+        haGrid.column(at: 1).xPlacement = .fill
+        haURLField.widthAnchor.constraint(greaterThanOrEqualToConstant: 330).isActive = true
+        haTokenField.widthAnchor.constraint(equalTo: haURLField.widthAnchor).isActive = true
+        let haStack = NSStackView(views: [haIntro, haGrid, haHint, haShared])
+        haStack.orientation = .vertical
+        haStack.alignment = .leading
+        haStack.spacing = 12
+        haStack.translatesAutoresizingMaskIntoConstraints = false
+        haView.addSubview(haStack)
+        NSLayoutConstraint.activate([
+            haStack.topAnchor.constraint(equalTo: haView.topAnchor, constant: 16),
+            haStack.leadingAnchor.constraint(equalTo: haView.leadingAnchor, constant: 16),
+            haStack.trailingAnchor.constraint(equalTo: haView.trailingAnchor, constant: -16),
+            haIntro.widthAnchor.constraint(equalTo: haStack.widthAnchor),
+            haHint.widthAnchor.constraint(equalTo: haStack.widthAnchor),
+        ])
+        haTab.view = haView
+        tabs.addTabViewItem(haTab)
+
         window = w
+    }
+
+    /// shared settings changed from outside (sync): show them, except in a field being edited
+    func refreshShared() {
+        guard window != nil else { return }
+        let c = Config.shared
+        func put(_ f: NSTextField?, _ v: String) {
+            guard let f, f.currentEditor() == nil, f.stringValue != v else { return }
+            f.stringValue = v
+        }
+        put(geniusField, c.geniusToken)
+        put(serverField, c.fmServer)
+        put(tokenField, c.fmToken)
+        put(haURLField, c.haURL)
+        put(haTokenField, c.haToken)
     }
 
     private func reloadDirs() {
@@ -251,7 +333,7 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     @objc private func saveLyrics() {
         Config.shared.lyricsEnabled = lyricsCheck.state == .on
-        Config.shared.geniusToken = geniusField.stringValue
+        SettingsSync.shared.userSet("genius_token", geniusField.stringValue)
         AppDelegate.shared?.setLyricsVisible(Config.shared.lyricsEnabled)
     }
 
@@ -262,8 +344,9 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     @objc private func saveFm() {
         Config.shared.fmEnabled = lastfmCheck.state == .on
-        Config.shared.fmServer = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        Config.shared.fmToken = tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let server = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if server != Config.shared.fmServer { SettingsSync.shared.userSet("fm_server", server) }   // the untouched default is no change
+        SettingsSync.shared.userSet("fm_token", tokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
         statusLabel.stringValue = ""
         AppDelegate.shared?.updateFmStatus()
         Task { await FmServer.shared.flush() }
@@ -277,6 +360,28 @@ final class SettingsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate
                 statusLabel.stringValue = "✗ \(why)"
             } else {
                 statusLabel.stringValue = "✓ з'єднання та токен у порядку"
+            }
+        }
+    }
+
+    @objc private func saveHA() {
+        SettingsSync.shared.userSet("ha_url", haURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        SettingsSync.shared.userSet("ha_token", haTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        haStatusLabel.stringValue = ""
+        AppDelegate.shared?.player.configureHA()
+    }
+
+    @objc private func testHA() {
+        saveHA()
+        haStatusLabel.stringValue = "перевірка…"
+        let ha = AppDelegate.shared?.player.ha ?? HaClient()
+        let url = Config.shared.haURL, token = Config.shared.haToken
+        Task {
+            do {
+                let n = try await ha.check(url, token)
+                haStatusLabel.stringValue = "✓ з'єднання та токен у порядку, колонок: \(n)"
+            } catch {
+                haStatusLabel.stringValue = "✗ \(error.localizedDescription)"
             }
         }
     }

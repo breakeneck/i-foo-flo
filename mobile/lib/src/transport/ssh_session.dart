@@ -418,14 +418,17 @@ class SshSession with WidgetsBindingObserver {
   // ---- commands ----
 
   /// Runs [cmd], returns stdout. Throws [SshException] on non-zero exit or
-  /// timeout, with the stderr tail in the message.
+  /// timeout, with the stderr tail in the message. [stdin], when given, is
+  /// sent before stdin is closed (secrets must go this way, never into [cmd]:
+  /// the command line is visible in `ps` on the server).
   Future<String> exec(String cmd,
-      {Duration timeout = const Duration(seconds: 30)}) async {
+      {Duration timeout = const Duration(seconds: 30), String? stdin}) async {
     final l = await link();
     final s = await l.execute(cmd);
     final out = BytesBuilder(copy: false);
     final err = BytesBuilder(copy: false);
     final subs = [s.stdout.listen(out.add), s.stderr.listen(err.add)];
+    if (stdin != null) s.stdin.add(Uint8List.fromList(utf8.encode(stdin)));
     unawaited(s.stdin.close());
     try {
       final code = await () async {

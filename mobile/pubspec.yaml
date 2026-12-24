@@ -39,3 +39,4 @@ flutter:
     - assets/scan.py
     - assets/notes.py
     - assets/cast_server.py
+    - assets/settings.py

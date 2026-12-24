@@ -23,6 +23,8 @@ fi
 # server-side scan script: single source of truth, shared with the Android client
 cp shared/scan.py "$APP/Contents/Resources/scan.py"
 cp shared/notes.py "$APP/Contents/Resources/notes.py"   # AI notes reader/writer (notes.db on the server)
+cp shared/cast_server.py "$APP/Contents/Resources/cast_server.py"   # file server for playing on speakers
+cp shared/settings.py "$APP/Contents/Resources/settings.py"   # shared settings (Mac + phone) merge
 
 cat > "$APP/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -40,6 +42,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppleMusicUsageDescription</key><string>FooFlo Desktop сканує вашу fonoteku для відтворення.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>FooFlo Desktop керує колонками через Home Assistant у вашій мережі.</string>
+    <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
     <key>NSDownloadsFolderUsageDescription</key><string>FooFlo Desktop відкриває музику з теки Завантаження.</string>
 </dict>
 </plist>

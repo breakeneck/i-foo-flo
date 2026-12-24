@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 
 import 'core/diagnostics.dart';
 import 'core/settings.dart';
+import 'core/settings_sync.dart';
 import 'fm/fm_cache.dart';
 import 'fm/fm_client.dart';
 import 'ha/cast_server.dart';
@@ -26,9 +27,12 @@ import 'transport/ssh_session.dart';
 class HaOutputs extends ValueNotifier<List<AudioOutput>> {
   final HaApi ha;
   final CastUrls cast;
+
+  /// Our device id: only a playing cast URL with `?by=` this id is adopted.
+  final String? ownId;
   final _byId = <String, HaOutput>{};
 
-  HaOutputs(this.ha, this.cast) : super(const []) {
+  HaOutputs(this.ha, this.cast, {this.ownId}) : super(const []) {
     ha.mediaPlayers.addListener(_update);
     _update();
   }
@@ -40,7 +44,7 @@ class HaOutputs extends ValueNotifier<List<AudioOutput>> {
         _byId.putIfAbsent(
             e.id,
             () => HaOutput(
-                ha: ha, cast: cast, entityId: e.id, name: e.name)),
+                ha: ha, cast: cast, entityId: e.id, name: e.name, ownId: ownId)),
     ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     final same = list.length == value.length &&
         [for (var i = 0; i < list.length; i++) identical(list[i], value[i])]
@@ -72,6 +76,9 @@ class App with WidgetsBindingObserver {
   final CastUrls cast;
   final SshSession ssh;
 
+  /// Shared settings with the Mac; null in tests and the demo.
+  final SettingsSync? sync;
+
   App({
     required this.settings,
     required this.library,
@@ -82,6 +89,7 @@ class App with WidgetsBindingObserver {
     required this.ha,
     required this.cast,
     SshSession? ssh,
+    this.sync,
   }) : ssh = ssh ?? SshSession.instance;
 
   String _haKey = '';
@@ -97,7 +105,7 @@ class App with WidgetsBindingObserver {
     await library.open();
     final fm = FmClient(settings, fmCache);
     final ha = HaClient();
-    final cast = CastServer();
+    final cast = CastServer(deviceId: () => settings.deviceId);
     final lyricsCache = LyricsCache();
     await lyricsCache.open();
     final player = PlayerController(
@@ -105,7 +113,7 @@ class App with WidgetsBindingObserver {
       library: library,
       fm: fm,
       phone: PhoneOutput(),
-      haOutputs: HaOutputs(ha, cast),
+      haOutputs: HaOutputs(ha, cast, ownId: settings.deviceId),
     );
     final lyrics = LyricsController(
       player,
@@ -124,6 +132,7 @@ class App with WidgetsBindingObserver {
       lyrics: lyrics,
       ha: ha,
       cast: cast,
+      sync: SettingsSync(settings),
     );
     app.start();
     // Neither the lock screen nor the restore may delay the first screen:
@@ -150,6 +159,10 @@ class App with WidgetsBindingObserver {
     settings.addListener(_configureHa);
     _configureHa();
     ssh.onReconnected = _onReconnected;
+    if (sync != null) {
+      ssh.state.addListener(_onSshState);
+      if (ssh.state.value.phase == SshPhase.online) unawaited(sync!.onConnected());
+    }
     WidgetsBinding.instance.addObserver(this);
     unawaited(fm.syncIfStale());
   }
@@ -159,6 +172,16 @@ class App with WidgetsBindingObserver {
     if (key == _haKey) return;
     _haKey = key;
     ha.configure(settings.haUrl, settings.haToken);
+  }
+
+  SshPhase? _lastPhase;
+
+  void _onSshState() {
+    final p = ssh.state.value.phase;
+    if (p == SshPhase.online && _lastPhase != SshPhase.online && !_disconnected) {
+      unawaited(sync!.onConnected());
+    }
+    _lastPhase = p;
   }
 
   void _onReconnected() {
@@ -174,6 +197,7 @@ class App with WidgetsBindingObserver {
       case AppLifecycleState.resumed:
         unawaited(fm.syncIfStale());
         unawaited(ha.resume());
+        if (!_disconnected) unawaited(sync?.onForeground());
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
         _savePosition();
@@ -192,15 +216,17 @@ class App with WidgetsBindingObserver {
   /// secret. The gate in main.dart then shows the setup screen.
   Future<void> disconnect() async {
     _disconnected = true;
+    sync?.cancel(); // the wipe below must never spread
     try {
       await player.output.stop();
     } catch (_) {}
     player.clearQueue();
     settings.setLastPlayed(null, 0);
-    settings.haUrl = '';
-    await settings.setHaToken('');
-    await settings.setFmToken('');
-    await settings.setGeniusToken('');
+    // Not the user setters: a wipe is neither a change to sync nor a
+    // time stamp; values and stamps go back to "nothing".
+    for (final k in syncKeys) {
+      await settings.applyLocal(k, '');
+    }
     await library.db.clear();
     await library.open();
     await ssh.configure(const SshConfig());
@@ -209,6 +235,8 @@ class App with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     settings.removeListener(_configureHa);
+    if (sync != null) ssh.state.removeListener(_onSshState);
+    sync?.dispose();
     if (ssh.onReconnected == _onReconnected) ssh.onReconnected = null;
     _savePosition();
     unawaited(FlooAudioHandler.detach());

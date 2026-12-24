@@ -584,6 +584,34 @@ void main() {
       expect(ended, 1);
     });
 
+    test('several devices: adopt only our own id; a foreign "by" is a takeover', () async {
+      final mine = HaOutput(ha: api, cast: cast, entityId: id, ownId: 'aaaaaaaa');
+      addTearDown(mine.dispose);
+      final base = Uri.parse('http://10.0.0.1:45700');
+      final own = CastServer.sign(base, 'k', '/m/a.mp3', 9999999999, by: 'aaaaaaaa');
+      final other = CastServer.sign(base, 'k', '/m/a.mp3', 9999999999, by: 'bbbbbbbb');
+      final plain = CastServer.sign(base, 'k', '/m/a.mp3', 9999999999);
+      expect(own.toString(), endsWith('?by=aaaaaaaa'));
+      HaEntity playing(Uri u) => HaEntity(
+          id: id,
+          name: 'Mini',
+          state: 'playing',
+          contentId: u.toString(),
+          position: Duration.zero,
+          positionAnchor: DateTime.now());
+      api.set(playing(other));
+      expect(mine.adopt((p) => track), isNull);
+      api.set(playing(plain));
+      expect(mine.adopt((p) => track), isNull);
+      api.set(playing(own));
+      expect(mine.adopt((p) => track), same(track));
+      // the same track, same path, signed by another device: taken over
+      api.set(playing(CastServer.sign(base, 'k', '/m/a.mp3', 9999999999, by: 'bbbbbbbb')));
+      await Future<void>.delayed(_tick);
+      expect(mine.state.value.phase, OutputPhase.paused);
+      expect(mine.state.value.message, contains('перехопили'));
+    });
+
     test('pause during a load wins once the track starts', () async {
       await out.load(track);
       await out.pause();

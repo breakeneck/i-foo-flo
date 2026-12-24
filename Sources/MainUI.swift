@@ -427,11 +427,11 @@ extension AppDelegate {
         aiGenButton.controlSize = .small
         aiGenButton.image = UI.symbol("sparkles", 11)
         aiGenButton.imagePosition = .imageLeading
-        aiGenButton.toolTip = "Запустити Claude для цієї пісні (результат збережеться в тег)"
+        aiGenButton.toolTip = "Запустити Claude для цієї пісні (результат збережеться на сервері, не в файлі)"
         aiClearButton = NSButton(title: "Стерти", target: self, action: #selector(aiClearChat))
         aiClearButton.bezelStyle = .rounded
         aiClearButton.controlSize = .small
-        aiClearButton.toolTip = "Стерти історію питань до цієї пісні (і з тегу)"
+        aiClearButton.toolTip = "Стерти історію питань до цієї пісні (і з сервера)"
         aiLayoutButton = iconButton("rectangle.split.2x1", size: 13, action: #selector(aiLayoutClicked), tip: "")
         let aiActionRow = NSStackView(views: [aiInput, aiGenButton, aiClearButton, NSView(), aiLayoutButton])
         aiActionRow.spacing = 6
@@ -960,7 +960,7 @@ extension AppDelegate {
         // wait for real data: a scan start fires onUpdated with an empty list
         guard !sessionRestored, !lib.tracks.isEmpty else { return }
         sessionRestored = true
-        flushAINotes()
+        pushAINotes()
         restoreQueue()
         let c = Config.shared
         if !c.folderFilterPath.isEmpty { folderFilter = c.folderFilterPath }

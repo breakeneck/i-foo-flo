@@ -9,7 +9,7 @@ class CachedLyrics {
   const CachedLyrics(this.synced, this.plain, this.source);
 }
 
-/// Lyrics (90 days) and the AI notes read from file tags (kept until the
+/// Lyrics (90 days) and the AI notes read from the server (notes.db and old file tags) (kept until the
 /// next successful read of that file). Own database file, so the library
 /// database can be recreated without losing it.
 class LyricsCache {

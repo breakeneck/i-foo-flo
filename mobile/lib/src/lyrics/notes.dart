@@ -7,13 +7,14 @@ import '../core/track.dart';
 import '../transport/ssh_session.dart';
 import 'lyrics_cache.dart';
 
-/// Tag keys of the AI notes, as written by the desktop (LyricsAI.Kind.tagKey).
+/// Note keys (the old tag names, kept as the keys of notes.db too; LyricsAI.Kind.tagKey).
 const kInterpretation = 'INTERPRETATION';
 const kTranslation = 'TRANSLATION';
 const kChat = 'AI_CHAT';
 const kWords = 'WORD_TRANSLATIONS';
 
-/// What the file tags hold for one song. Read only: the phone never writes.
+/// The AI notes of one song: the server's notes.db, plus old notes still in the
+/// file tags (the database wins). Read only: the phone never writes.
 class SongNotes {
   final String interpretation;
   final String translation;
@@ -144,7 +145,8 @@ final _lrcStamp = RegExp(r'^\[\d+:\d+(?:[.:]\d+)?\]\s?');
 
 typedef NotesRunner = Future<String> Function(String cmd);
 
-/// Reads the notes of a file with `shared/notes.py` over SSH and keeps them
+/// Reads the notes of a song with `shared/notes.py` over SSH (works for every
+/// format: the database needs no tags) and keeps them
 /// in [LyricsCache] so they are there offline.
 class NotesService {
   final LyricsCache cache;
@@ -160,25 +162,19 @@ class NotesService {
   })  : _run = run ?? ((c) => SshSession.instance.exec(c, timeout: const Duration(seconds: 20))),
         _loadScript = loadScript ?? (() => rootBundle.loadString('assets/notes.py'));
 
-  /// Only these formats can carry the notes (as on the desktop).
-  static bool supports(String path) {
-    final p = path.toLowerCase();
-    return p.endsWith('.mp3') || p.endsWith('.flac');
-  }
-
   /// Saved copy; null when this song was never read.
   Future<SongNotes?> cached(String artist, String title) async {
     final m = await cache.getNotes(artist, title);
     return m == null ? null : SongNotes.fromMap(m);
   }
 
-  /// Reads the file's tag, replaces the cached copy and returns it. Throws on
+  /// Reads the song's notes, replaces the cached copy and returns it. Throws on
   /// SSH or parse failure (the cached copy stays).
   Future<SongNotes> read(Track t) async {
-    if (!supports(t.path)) return SongNotes.empty;
     final script = await _loadScript();
     final cmd =
-        "python3 - ${shQuote(t.path)} <<'FBS_PY'\n$script\nFBS_PY";
+        "python3 - ${shQuote(t.path)} ${shQuote(t.artist)} ${shQuote(t.title)} "
+        "<<'FBS_PY'\n$script\nFBS_PY";
     final out = (await _run(cmd).timeout(timeout)).trim();
     final start = out.lastIndexOf('\n{') + 1;
     final Object? j;

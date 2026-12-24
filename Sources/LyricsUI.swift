@@ -319,7 +319,7 @@ extension AppDelegate {
             }
             if let q = aiChatPending { aiAppend("\n▸ \(q)\n", bold: true); aiAppend("…\n", bold: false) }
             if h.isEmpty && aiChatPending == nil {
-                aiAppend("Спитай що завгодно про цю пісню. Історія питань зберігається (і в тег файлу).\n", bold: true)
+                aiAppend("Спитай що завгодно про цю пісню. Історія питань зберігається (на сервері, не в файлі).\n", bold: true)
             }
             aiAnswer.scrollToEndOfDocument(nil)
             return

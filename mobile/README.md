@@ -29,7 +29,7 @@ phone                                  music server
 - `playback/` - `PlayerController` (order, queue, stop modes, scrobbling)
   above exchangeable `AudioOutput`s; lock-screen handler
 - `ha/` - Home Assistant WebSocket client, launcher of the cast server
-- `lyrics/` - synced lyrics, translation and other AI notes (read-only)
+- `lyrics/` - synced lyrics, translation and other AI notes (read-only; from `notes.db` on the music server via `notes.py`, plus old file tags)
 - `fm/` - statistics server client with an offline queue
 - `ui/` - three panes (folders, playlist, lyrics) and the player bar
 

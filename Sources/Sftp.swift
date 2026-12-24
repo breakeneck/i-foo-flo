@@ -35,7 +35,9 @@ enum Ssh {
         return String(decoding: data, as: UTF8.self)
     }
 
-    static func run(host: String, command: String, timeout: TimeInterval = 30) async throws -> String {
+    /// `input`: bytes sent to the remote command's stdin (the way to pass big payloads:
+    /// the command line itself is limited to 128 KiB)
+    static func run(host: String, command: String, timeout: TimeInterval = 30, input: Data? = nil) async throws -> String {
         try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global().async {
                 let p = Process()
@@ -45,6 +47,8 @@ enum Ssh {
                 let errPipe = Pipe()
                 p.standardOutput = pipe
                 p.standardError = errPipe
+                let inPipe = input == nil ? nil : Pipe()
+                if let inPipe { p.standardInput = inPipe }
                 var data = Data()
                 // drain stderr concurrently so a chatty remote can't block on a full pipe
                 var errData = Data()
@@ -55,6 +59,15 @@ enum Ssh {
                 }
                 do {
                     try p.run()
+                    if let inPipe, let input {
+                        // written on its own thread: a big payload must not block the reads below
+                        // no SIGPIPE when ssh dies first: the write throws instead of killing the app
+                        _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+                        DispatchQueue.global().async {
+                            try? inPipe.fileHandleForWriting.write(contentsOf: input)
+                            try? inPipe.fileHandleForWriting.close()
+                        }
+                    }
                     // a hung connection must not hang its caller forever
                     var timedOut = false
                     let killer = DispatchWorkItem { if p.isRunning { timedOut = true; p.terminate() } }

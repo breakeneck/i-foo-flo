@@ -21,8 +21,9 @@ The desktop code is the reference for behaviour: when in doubt, do what it does.
    and the lock screen live above `AudioOutput` and work the same on every output.
 6. **`audio_service` with our own handler**; its remote playback info makes the phone's volume buttons
    control the speaker while casting (Android; iOS has no such API, the slider is there).
-7. **AI notes are read-only on the phone**, taken from the file tags that the desktop writes.
-   Generation needs the `claude` CLI, which only the Mac has.
+7. **AI notes are read-only on the phone.** They live in `notes.db` (SQLite) on the music server,
+   written by the desktop over SSH with `shared/notes.py`, never into music files and not into the FM
+   server; old notes still in file tags are read too (the database wins). Generation needs the `claude` CLI, which only the Mac has.
 8. State: plain `ChangeNotifier`/`ValueNotifier`, no state package. UI text is Ukrainian, code and
    comments English. No public IPs, SSH ports or tokens in the repo.
 

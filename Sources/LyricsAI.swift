@@ -73,7 +73,7 @@ final class LyricsAI {
 
     func cancel() { proc?.terminate() }
 
-    /// what a song's AI note is; rawValue = DB kind, tagKey = file tag field
+    /// what a song's AI note is; rawValue = local DB kind, tagKey = the key in notes.db / old file tags
     enum Kind: String, CaseIterable {
         case interpretation, translation, chat
         case words     // hidden per-word glossary (popup on a word click), made with the translation

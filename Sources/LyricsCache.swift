@@ -35,8 +35,8 @@ final class LyricsCache {
             PRIMARY KEY(artist, title));
         """, nil, nil, nil)
         // AI notes (interpretation / translation / chat history): kept forever;
-        // `tagged` = 1 once copied into the file's tags (0 = still to write,
-        // 2 = format can't hold it)
+        // `stored` = 1 once sent to notes.db on the music server (0 = still to send).
+        // `tagged` is the legacy "written into file tags" flag, no longer used.
         sqlite3_exec(db, """
         CREATE TABLE IF NOT EXISTS ai_notes(
             kind   TEXT NOT NULL,
@@ -46,14 +46,28 @@ final class LyricsCache {
             text   TEXT NOT NULL,
             created_at REAL DEFAULT 0,
             tagged INTEGER DEFAULT 0,
+            stored INTEGER DEFAULT 0,
             PRIMARY KEY(kind, artist, title));
         INSERT OR IGNORE INTO ai_notes(kind,artist,title,path,text,created_at,tagged)
             SELECT 'interpretation',artist,title,path,text,created_at,tagged
             FROM interpretations WHERE 1;
         """, nil, nil, nil)
+        if !hasColumn("ai_notes", "stored") {   // older DB: every existing row is sent once
+            sqlite3_exec(db, "ALTER TABLE ai_notes ADD COLUMN stored INTEGER DEFAULT 0", nil, nil, nil)
+        }
         if crc != SQLITE_OK {
             print("lyrics cache: CREATE FAILED rc=\(crc) err=\(String(cString: sqlite3_errmsg(db)))")
         }
+    }
+
+    private func hasColumn(_ table: String, _ col: String) -> Bool {
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &stmt, nil) == SQLITE_OK else { return false }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if sqlite3_column_text(stmt, 1).map({ String(cString: $0) }) == col { return true }
+        }
+        return false
     }
 
     struct Entry { var synced: String; var plain: String; var source: String }
@@ -113,45 +127,45 @@ final class LyricsCache {
         return sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
     }
 
-    func setNote(_ kind: String, artist: String, title: String, path: String, text: String, tagged: Int) {
+    /// a new or changed note: stored=0 until it reaches the server
+    func setNote(_ kind: String, artist: String, title: String, path: String, text: String) {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, """
-            INSERT OR REPLACE INTO ai_notes(kind,artist,title,path,text,created_at,tagged)
-            VALUES(?,?,?,?,?,?,?)
+            INSERT OR REPLACE INTO ai_notes(kind,artist,title,path,text,created_at,stored)
+            VALUES(?,?,?,?,?,?,0)
             """, -1, &stmt, nil) == SQLITE_OK else { return }
         bindText(stmt, 1, kind); bindText(stmt, 2, artist); bindText(stmt, 3, title)
         bindText(stmt, 4, path); bindText(stmt, 5, text)
         sqlite3_bind_double(stmt, 6, Date().timeIntervalSince1970)
-        sqlite3_bind_int(stmt, 7, Int32(tagged))
         sqlite3_step(stmt)
     }
 
-    struct PendingNote { var kind: String; var artist: String; var title: String; var path: String; var text: String }
+    struct PendingNote { var kind: String; var artist: String; var title: String; var path: String; var text: String; var createdAt: Double }
 
-    /// notes not yet copied into their file's tags
-    func untaggedNotes() -> [PendingNote] {
+    /// notes not yet sent to the server's notes.db
+    func unsentNotes() -> [PendingNote] {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, """
-            SELECT kind,artist,title,path,text FROM ai_notes WHERE tagged=0 AND path!=''
+            SELECT kind,artist,title,path,text,created_at FROM ai_notes WHERE stored=0 AND path!=''
             """, -1, &stmt, nil) == SQLITE_OK else { return [] }
         var out: [PendingNote] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             func c(_ i: Int32) -> String { sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? "" }
-            out.append(PendingNote(kind: c(0), artist: c(1), title: c(2), path: c(3), text: c(4)))
+            out.append(PendingNote(kind: c(0), artist: c(1), title: c(2), path: c(3), text: c(4),
+                                   createdAt: sqlite3_column_double(stmt, 5)))
         }
         return out
     }
 
-    /// `text` guards against a newer note saved while the tag was being written
-    func markNote(_ kind: String, artist: String, title: String, text: String, tagged: Int) {
+    /// `text` guards against a newer note saved while the old one was being sent
+    func markStored(_ kind: String, artist: String, title: String, text: String) {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "UPDATE ai_notes SET tagged=? WHERE kind=? AND artist=? AND title=? AND text=?",
+        guard sqlite3_prepare_v2(db, "UPDATE ai_notes SET stored=1 WHERE kind=? AND artist=? AND title=? AND text=?",
                                  -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_bind_int(stmt, 1, Int32(tagged))
-        bindText(stmt, 2, kind); bindText(stmt, 3, artist); bindText(stmt, 4, title); bindText(stmt, 5, text)
+        bindText(stmt, 1, kind); bindText(stmt, 2, artist); bindText(stmt, 3, title); bindText(stmt, 4, text)
         sqlite3_step(stmt)
     }
 }

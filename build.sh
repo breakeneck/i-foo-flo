@@ -22,6 +22,7 @@ fi
 
 # server-side scan script: single source of truth, shared with the Android client
 cp shared/scan.py "$APP/Contents/Resources/scan.py"
+cp shared/notes.py "$APP/Contents/Resources/notes.py"   # AI notes reader/writer (notes.db on the server)
 
 cat > "$APP/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

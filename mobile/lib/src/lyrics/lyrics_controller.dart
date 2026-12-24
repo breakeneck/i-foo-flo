@@ -193,7 +193,7 @@ class LyricsController extends ChangeNotifier {
     return r;
   }
 
-  /// Saved notes at once, then the file's tag (always re-read, cache updated).
+  /// Saved notes at once, then the server's notes (always re-read, cache updated).
   Future<void> _loadNotes(int seq, String artist, String title, Track? t) async {
     try {
       final c = await _notes.cached(artist, title);
@@ -203,7 +203,7 @@ class LyricsController extends ChangeNotifier {
         _notify();
       }
     } catch (_) {}
-    if (t == null || !NotesService.supports(t.path)) return;
+    if (t == null) return;
     notesLoading = true;
     _notify();
     try {
@@ -213,7 +213,7 @@ class LyricsController extends ChangeNotifier {
       notesError = null;
     } catch (e) {
       if (seq != _seq) return;
-      notesError = 'Не вдалося прочитати нотатки з файлу';
+      notesError = 'Не вдалося прочитати нотатки';
     }
     notesLoading = false;
     _notify();

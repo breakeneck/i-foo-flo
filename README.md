@@ -42,6 +42,7 @@ open "FooFlo Desktop.app"
 | `Sources/Library.swift` | скан локальний/SFTP, парсинг назв |
 | `Sources/Sftp.swift` | `ssh` раннер + loopback HTTP-проксі |
 | `Sources/Lyrics.swift` | LRCLIB/Genius, LRC-парсер |
+| `shared/notes.py` | AI-нотатки: `notes.db` на музичному сервері (не в файлах музики), читається й пишеться по SSH |
 | `Sources/FmServer.swift` | клієнт FM-сервера: черга, синк, сторінки |
 | `Sources/FmCache.swift` | SQLite-кеш статистики + офлайн-черга |
 | `Sources/FmInfoPanel.swift` | попап з WKWebView, клікабельні лейбли |

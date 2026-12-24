@@ -694,7 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         showLyricsPlaceholder("…")
         lyricsHeader.stringValue = t.artist.isEmpty ? t.title : "\(t.artist) — \(t.title)"
         aiSongChanged(artist: t.artist, title: t.title, track: t)
-        flushAINotes()   // the previous track is free now → write its tags
+        pushAINotes()   // send notes that are still waiting (e.g. the server was down)
         guard !t.artist.isEmpty else { return }
         let dur = t.duration > 0 ? t.duration : player.knownDuration
         Task {
@@ -750,7 +750,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     var aiRunning: Set<String> = []                 // "kind|songkey" being generated
     var aiChatPending: String?                      // question waiting for its answer
     var aiTagTask: (key: String, task: Task<Void, Never>)?
-    var aiFlushing = false
+    var aiPushing = false
+    var aiPushAgain = false
     var aiPlacing = false
 
     var aiMode: LyricsAI.Kind? {
@@ -780,11 +781,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         LyricsAI.shared.reset()
         aiStatus.stringValue = ""
         renderAI()
-        // panel open → pick up notes from the file's tag (never runs Claude by itself)
+        // panel open → pick up the server's notes (never runs Claude by itself)
         if let m = aiMode { ensureNote(m, generate: false) }
         // a song with an AI translation but no word glossary → make the glossary now.
         // Translation in the DB, or a local file (cheap tag read); remote files are
-        // checked when the panel reads their tag. No translation → nothing happens.
+        // checked when the panel reads the server's notes. No translation → nothing happens.
         let inDB = aiNotes[.translation]?.isEmpty == false
         if inDB || ((track.map { !$0.isRemote } ?? false) && TagWriter.supportsAINotes(song.path)) {
             if inDB, aiNotes[.words]?.isEmpty == false { return }
@@ -803,7 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     }
 
 
-    /// saved note → else the file's tag → else (if asked) generate
+    /// saved note → else the server's notes / old file tag → else (if asked) generate
     func ensureNote(_ kind: LyricsAI.Kind, generate: Bool) {
         guard let song = aiSong, !song.title.isEmpty else {
             aiStatus.stringValue = "спершу ввімкни трек"; return
@@ -818,27 +819,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         }
     }
 
-    /// one tag read per song; notes found there go into the DB too
+    /// one read per song (server notes.db over old tags; local files: the tag only); notes found go into the local DB too
     func loadTagNotes(_ song: AISong) async {
         if let t = aiTagTask, t.key == song.key + song.path { await t.task.value; return }
-        guard let t = song.track, !song.path.isEmpty, TagWriter.supportsAINotes(song.path) else { return }
+        guard let t = song.track, !song.path.isEmpty, t.isRemote || TagWriter.supportsAINotes(song.path) else { return }
         let task = Task { @MainActor in
             var tags: [String: String] = [:]
             if t.isRemote, let rp = t.remotePath, let host = remoteHost(for: rp) {
-                if aiSong?.key == song.key { aiStatus.stringValue = "читаю теги…" }
-                tags = (try? await TagWriter.readAINotesRemote(host: host, path: rp)) ?? [:]
+                if aiSong?.key == song.key { aiStatus.stringValue = "читаю нотатки…" }
+                tags = (try? await TagWriter.readAINotesRemote(host: host, path: rp, artist: song.artist, title: song.title)) ?? [:]
             } else if !t.isRemote {
                 let url = t.url
                 tags = (try? await Task.detached { try TagWriter.readAINotesLocal(url: url) }.value) ?? [:]
             }
-            if aiSong?.key == song.key, aiStatus.stringValue == "читаю теги…" { aiStatus.stringValue = "" }
+            if aiSong?.key == song.key, aiStatus.stringValue == "читаю нотатки…" { aiStatus.stringValue = "" }
             for k in LyricsAI.Kind.allCases {
                 let v = (tags[k.tagKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !v.isEmpty,
                       LyricsCache.shared.note(k.rawValue, artist: song.artist, title: song.title) == nil
                 else { continue }
                 LyricsCache.shared.setNote(k.rawValue, artist: song.artist, title: song.title,
-                                           path: song.path, text: v, tagged: 1)
+                                           path: song.path, text: v)
                 if aiSong?.key == song.key { aiNotes[k] = v }
             }
         }
@@ -892,10 +893,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                     text = aligned
                 }
                 LyricsCache.shared.setNote(kind.rawValue, artist: song.artist, title: song.title,
-                                           path: song.path, text: text, tagged: 0)
+                                           path: song.path, text: text)
                 if aiSong?.key == song.key { aiNotes[kind] = text; aiStatus.stringValue = savedNote(song) }
                 if kind == .words, aiSong?.key == song.key { refreshWordPopup() }
-                flushAINotes()
+                pushAINotes()
             } catch {
                 if aiSong?.key == song.key {
                     aiStatus.stringValue = (kind == .words ? "✗ словник слів: " : "✗ ") + error.localizedDescription
@@ -905,11 +906,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         }
     }
 
-    func savedNote(_ song: AISong) -> String {
-        if song.path.isEmpty || !TagWriter.supportsAINotes(song.path) { return "💾 збережено" }
-        return song.path == currentPlayingKey
-            ? "💾 збережено; у тег файлу запишу, щойно трек зміниться" : "💾 збережено в тег"
-    }
+    /// the note is in the local DB at once; pushAINotes() sends it to the server's notes.db
+    func savedNote(_ song: AISong) -> String { "💾 збережено" }
 
     @objc func aiAsk() {
         let q = aiInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -932,9 +930,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                                                    artist: song.artist, title: song.title) ?? ""
                 let all = prev.isEmpty ? entry : prev + "\n" + entry
                 LyricsCache.shared.setNote(LyricsAI.Kind.chat.rawValue, artist: song.artist,
-                                           title: song.title, path: song.path, text: all, tagged: 0)
+                                           title: song.title, path: song.path, text: all)
                 if aiSong?.key == song.key { aiNotes[.chat] = all; aiStatus.stringValue = savedNote(song) }
-                flushAINotes()
+                pushAINotes()
             } catch {
                 if aiSong?.key == song.key { aiStatus.stringValue = "✗ \(error.localizedDescription)" }
             }
@@ -944,43 +942,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     @objc func aiClearChat() {
         guard let song = aiSong, !(aiNotes[.chat] ?? "").isEmpty else { return }
         LyricsCache.shared.setNote(LyricsAI.Kind.chat.rawValue, artist: song.artist, title: song.title,
-                                   path: song.path, text: "", tagged: 0)
+                                   path: song.path, text: "")
         aiNotes[.chat] = ""
         LyricsAI.shared.reset()
         aiStatus.stringValue = "історію питань стерто"
         renderAI()
-        flushAINotes()
+        pushAINotes()
     }
 
 
-    /// copy new notes into their files' tags — never the file that is
-    /// playing right now (rewriting it mid-stream would break playback)
-    func flushAINotes() {
-        guard !aiFlushing, !lib.tracks.isEmpty else { return }
-        let pending = LyricsCache.shared.untaggedNotes()
+    /// Sends notes not yet on the server to its notes.db: one SSH call per host, never touching
+    /// the music files (so the playing track is no exception). Notes of local-only songs stay
+    /// in the local DB. Failures are retried at the next call.
+    func pushAINotes() {
+        if aiPushing { aiPushAgain = true; return }
+        let pending = LyricsCache.shared.unsentNotes()
         guard !pending.isEmpty else { return }
-        aiFlushing = true
+        aiPushing = true
         Task { @MainActor in
-            defer { aiFlushing = false }
-            for (path, notes) in Dictionary(grouping: pending, by: \.path) where path != currentPlayingKey {
-                guard TagWriter.supportsAINotes(path) else {
-                    for n in notes { LyricsCache.shared.markNote(n.kind, artist: n.artist, title: n.title, text: n.text, tagged: 2) }
-                    continue
+            defer {
+                aiPushing = false
+                if aiPushAgain { aiPushAgain = false; pushAINotes() }
+            }
+            var byHost: [String: [LyricsCache.PendingNote]] = [:]
+            for n in pending { if let h = remoteHost(for: n.path) { byHost[h, default: []].append(n) } }
+            for (host, notes) in byHost {
+                let puts: [TagWriter.NotePut] = notes.compactMap { n in
+                    LyricsAI.Kind(rawValue: n.kind).map {
+                        TagWriter.NotePut(kind: $0.tagKey, artist: n.artist, title: n.title,
+                                          path: n.path, text: n.text, createdAt: n.createdAt)
+                    }
                 }
-                guard let t = lib.tracks.first(where: { trackKey($0) == path }) else { continue }
-                var dict: [String: String] = [:]
-                for n in notes { if let k = LyricsAI.Kind(rawValue: n.kind) { dict[k.tagKey] = n.text } }
+                guard !puts.isEmpty else { continue }
                 do {
-                    if t.isRemote, let rp = t.remotePath, let host = remoteHost(for: rp) {
-                        try await TagWriter.writeAINotesRemote(host: host, path: rp, notes: dict)
-                    } else if !t.isRemote {
-                        let url = t.url, d = dict
-                        try await Task.detached { try TagWriter.writeAINotesLocal(url: url, notes: d) }.value
-                    } else { continue }
-                    for n in notes { LyricsCache.shared.markNote(n.kind, artist: n.artist, title: n.title, text: n.text, tagged: 1) }
-                    print("ai notes → tag: \(path) \(dict.keys.sorted())")
+                    try await TagWriter.putAINotesRemote(host: host, notes: puts)
+                    for n in notes { LyricsCache.shared.markStored(n.kind, artist: n.artist, title: n.title, text: n.text) }
+                    print("ai notes → \(host) notes.db: \(puts.count)")
                 } catch {
-                    print("ai notes tag write failed: \(path): \(error.localizedDescription)")
+                    print("ai notes push failed: \(host): \(error.localizedDescription)")
                 }
             }
         }

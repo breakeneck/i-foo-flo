@@ -379,14 +379,15 @@ enum TagWriter {
     }
 }
 
-// MARK: - AI notes stored in the file's tags
-// MP3: ID3 TXXX frames (description = key); FLAC: Vorbis comments.
-// Keys: INTERPRETATION, TRANSLATION, AI_CHAT, WORD_TRANSLATIONS. Other formats aren't written
-// (the local DB still has them).
+// MARK: - AI notes
+// New notes are never written into music files: they go to notes.db on the music server
+// (shared/notes.py). Old notes still in the tags (MP3: ID3 TXXX, FLAC: Vorbis comments) are
+// only read. Keys: INTERPRETATION, TRANSLATION, AI_CHAT, WORD_TRANSLATIONS.
 
 extension TagWriter {
     static let aiKeys = ["INTERPRETATION", "TRANSLATION", "AI_CHAT", "WORD_TRANSLATIONS"]
 
+    /// formats whose old tag notes the app can read from a local file
     static func supportsAINotes(_ path: String) -> Bool {
         ["mp3", "flac"].contains((path as NSString).pathExtension.lowercased())
     }
@@ -425,92 +426,39 @@ extension TagWriter {
         return out
     }
 
-    /// set/replace only the given keys ("" removes one); everything else stays
-    static func writeAINotesLocal(url: URL, notes: [String: String]) throws {
-        let raw = [UInt8](try Data(contentsOf: url))
-        let keys = Set(notes.keys)
-        if url.pathExtension.lowercased() == "flac" {
-            let (vendor, old) = try flacComments(raw)
-            var comments = old.filter { c in
-                guard let eq = c.firstIndex(of: "=") else { return true }
-                return !keys.contains(c[..<eq].uppercased())
-            }
-            for (k, v) in notes.sorted(by: { $0.key < $1.key }) where !v.isEmpty { comments.append("\(k)=\(v)") }
-            try writeFlacComments(url: url, raw: raw, vendor: vendor, comments: comments)
-            return
-        }
-        let parsed = parseID3(raw)
-        var frames: [UInt8] = []
-        for f in parsed.frames {
-            if f.id == "TXXX", let t = txxx(f.body), keys.contains(t.desc.uppercased()) { continue }
-            frames += frame(f.id, f.body)
-        }
-        for (k, v) in notes.sorted(by: { $0.key < $1.key }) where !v.isEmpty {
-            frames += frame("TXXX", [0x01] + u16(k) + [0, 0] + u16(v))
-        }
-        frames += [UInt8](repeating: 0, count: 1024)
-        var audio = Array(raw[parsed.audioStart...])
-        // ID3v1 trailer is dropped exactly like the editor does (v2 carries the data)
-        if audio.count > 128, audio[audio.count - 128] == 0x54, audio[audio.count - 127] == 0x41,
-           audio[audio.count - 126] == 0x47 { audio.removeLast(128) }
-        let tag = Array("ID3".utf8) + [3, 0, 0] + synchsafe(frames.count) + frames
-        try replaceAtomically(url, with: Data(tag + audio))
+    /// The bundled shared/notes.py (same file the phone uses)
+    private static func notesScript() throws -> String {
+        guard let url = Bundle.main.url(forResource: "notes", withExtension: "py"),
+              let script = try? String(contentsOf: url, encoding: .utf8)
+        else { throw TagWriterError.corrupted("notes.py відсутній у складі застосунку") }
+        return script
     }
 
-    static let pyNotesScript = """
-        import base64, json, sys
-        p = sys.argv[1]
-        write = len(sys.argv) > 2
-        notes = json.loads(base64.b64decode(sys.argv[2]).decode()) if write else {}
-        KEYS = ['INTERPRETATION', 'TRANSLATION', 'AI_CHAT', 'WORD_TRANSLATIONS']
-        if p.lower().endswith('.flac'):
-            from mutagen.flac import FLAC
-            audio = FLAC(p)
-            if not write:
-                t = audio.tags or {}
-                print(json.dumps({k: t.get(k)[0] for k in KEYS if t.get(k)}, ensure_ascii=False)); sys.exit(0)
-            if audio.tags is None: audio.add_tags()
-            for k, v in notes.items():
-                if k in audio.tags: del audio.tags[k]
-                if v: audio.tags[k] = [v]
-            audio.save()
-        else:
-            from mutagen.id3 import ID3, ID3NoHeaderError, TXXX
-            try:
-                t = ID3(p)
-            except ID3NoHeaderError:
-                if not write:
-                    print('{}'); sys.exit(0)
-                t = ID3()
-            if not write:
-                out = {}
-                for k in KEYS:
-                    f = t.get('TXXX:' + k)
-                    if f is not None and f.text: out[k] = str(f.text[0])
-                print(json.dumps(out, ensure_ascii=False)); sys.exit(0)
-            for k, v in notes.items():
-                t.delall('TXXX:' + k)
-                if v: t.add(TXXX(encoding=1, desc=k, text=[v]))
-            if t.version < (2, 4, 0):
-                t.update_to_v23(); t.save(p, v2_version=3)
-            else:
-                t.save(p)
-        print('ok')
-        """
-
-    static func readAINotesRemote(host: String, path: String) async throws -> [String: String] {
-        let out = try await runPy(host: host, script: pyNotesScript, path: path, arg: nil)
+    /// Notes of one song from the server: the notes.db rows over the old file tags (any format).
+    static func readAINotesRemote(host: String, path: String, artist: String, title: String) async throws -> [String: String] {
+        let script = try notesScript()
+        let cmd = "python3 - \(sqt(path)) \(sqt(artist)) \(sqt(title)) <<'FBS_PY'\n\(script)\nFBS_PY"
+        let out = try await Ssh.run(host: host, command: cmd, timeout: 60)
         guard let line = out.split(separator: "\n").last,
               let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-        else { throw TagWriterError.corrupted("не вдалося прочитати AI-теги: \(out.prefix(200))") }
+        else { throw TagWriterError.corrupted("не вдалося прочитати AI-нотатки: \(out.prefix(200))") }
         return obj.compactMapValues { $0 as? String }
     }
 
-    static func writeAINotesRemote(host: String, path: String, notes: [String: String]) async throws {
-        let j = try JSONSerialization.data(withJSONObject: notes)
-        let out = try await runPy(host: host, script: pyNotesScript, path: path,
-                                  arg: String(decoding: j, as: UTF8.self))
-        guard out.contains("ok") else { throw TagWriterError.corrupted("сервер не підтвердив запис") }
+    struct NotePut { var kind: String; var artist: String; var title: String; var path: String; var text: String; var createdAt: Double }
+
+    /// Upserts notes into the server's notes.db (never into the music files). The command
+    /// line is just `python3 - --put`; stdin is `FBS_PAYLOAD = "<base64 of the JSON list>"`
+    /// followed by notes.py, so the payload is size- and quoting-safe.
+    static func putAINotesRemote(host: String, notes: [NotePut]) async throws {
+        let items: [[String: Any]] = notes.map {
+            ["kind": $0.kind, "artist": $0.artist, "title": $0.title, "path": $0.path,
+             "text": $0.text, "created_at": $0.createdAt]
+        }
+        let json = try JSONSerialization.data(withJSONObject: items)
+        let input = "FBS_PAYLOAD = \"\(json.base64EncodedString())\"\n" + (try notesScript())
+        let out = try await Ssh.run(host: host, command: "python3 - --put", timeout: 120, input: Data(input.utf8))
+        guard out.contains("\"ok\"") else { throw TagWriterError.corrupted("сервер не підтвердив запис: \(out.prefix(200))") }
     }
 }
 
